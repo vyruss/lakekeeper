@@ -25,7 +25,7 @@ use lakekeeper::{
         storage::join_location,
     },
 };
-use sqlx::types::Json;
+use pgdb::types::Json;
 use uuid::Uuid;
 
 const MAX_PARAMETERS: usize = 30000;
@@ -85,7 +85,7 @@ pub(crate) fn assigned_rows_as_u64(assigned_rows: i64) -> Result<u64, Conversion
     Ok(assigned_rows)
 }
 
-#[derive(Debug, sqlx::Type)]
+#[derive(Debug, pgdb::Type)]
 #[sqlx(type_name = "table_format_version", rename_all = "kebab-case")]
 pub enum DbTableFormatVersion {
     #[sqlx(rename = "1")]
@@ -117,7 +117,7 @@ impl From<FormatVersion> for DbTableFormatVersion {
 }
 
 #[expect(dead_code)]
-#[derive(sqlx::FromRow)]
+#[derive(pgdb::FromRow)]
 struct TableQueryStruct {
     warehouse_id: Uuid,
     table_id: Uuid,
@@ -506,14 +506,14 @@ pub(crate) async fn load_tables(
     tables: impl IntoIterator<Item = TableId>,
     include_deleted: bool,
     filters: &LoadTableFilters,
-    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    transaction: &mut pgdb::Transaction<'_, pgdb::Postgres>,
 ) -> Result<Vec<LoadTableResponse>, LoadTableError> {
     let table_ids = &tables.into_iter().map(Into::into).collect::<Vec<_>>();
     let LoadTableFilters {
         snapshots: snapshots_filter,
     } = filters;
 
-    let table = sqlx::query_as!(
+    let table = pgdb::query_as!(
         TableQueryStruct,
         r#"
         WITH filtered_table_refs AS (
@@ -693,7 +693,7 @@ pub(crate) async fn load_tables(
 
     // Schemas live in the normalized `schema_field` table (one row per field). Fetch them flat
     // for the whole batch in one query and group per table; assembled in `into_table_metadata`.
-    let schema_field_rows = sqlx::query!(
+    let schema_field_rows = pgdb::query!(
         r#"SELECT tabular_id,
                   schema_id, field_id, parent_field_id, ordinal, name, required, doc,
                   type_kind::text as "type_kind!", type_params, initial_default, write_default,
@@ -731,7 +731,7 @@ pub(crate) async fn load_tables(
 
     // Authoritative schema-id set per table (the `table_schema` anchor rows). Drives assembly so a
     // legitimately-empty schema (anchor present, no field rows) is reconstructed, not dropped.
-    let schema_anchor_rows = sqlx::query!(
+    let schema_anchor_rows = pgdb::query!(
         r#"SELECT table_id, schema_id FROM table_schema
            WHERE warehouse_id = $1 AND table_id = ANY($2)"#,
         *warehouse_id,
@@ -915,7 +915,7 @@ pub mod tests {
         warehouse_id: WarehouseId,
         namespace: &NamespaceIdent,
     ) -> NamespaceId {
-        let namespace = sqlx::query!(
+        let namespace = pgdb::query!(
             r#"
             SELECT namespace_id
             FROM namespace
@@ -1087,8 +1087,8 @@ pub mod tests {
         (table_id, table_metadata.current_schema().as_ref().clone())
     }
 
-    #[sqlx::test]
-    async fn test_final_create(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_final_create(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
 
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
@@ -1177,8 +1177,8 @@ pub mod tests {
         );
     }
 
-    #[sqlx::test]
-    async fn test_stage_create(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_stage_create(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
 
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
@@ -1292,8 +1292,8 @@ pub mod tests {
         assert_eq!(load_result.metadata_location, metadata_location);
     }
 
-    #[sqlx::test]
-    async fn test_to_id(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_to_id(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
 
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
@@ -1351,8 +1351,8 @@ pub mod tests {
         assert_eq!(info.tabular_id(), table.table_id.into());
     }
 
-    #[sqlx::test]
-    async fn test_to_ids(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_to_ids(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
 
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
@@ -1451,8 +1451,8 @@ pub mod tests {
         assert!(ids.contains(&table_2.table_id.into()));
     }
 
-    #[sqlx::test]
-    async fn test_to_ids_case_insensitivity(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_to_ids_case_insensitivity(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
 
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
@@ -1531,8 +1531,8 @@ pub mod tests {
         assert_eq!(id_lower, created.table_id.into());
     }
 
-    #[sqlx::test]
-    async fn test_rename_without_namespace(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_rename_without_namespace(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
 
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
@@ -1584,8 +1584,8 @@ pub mod tests {
         assert_eq!(exists[0].tabular_id(), table.table_id.into());
     }
 
-    #[sqlx::test]
-    async fn test_rename_with_namespace(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_rename_with_namespace(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
 
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
@@ -1650,8 +1650,8 @@ pub mod tests {
     /// matters beyond the lost update: the authorizer re-parents by detaching the *caller's*
     /// source namespace, which is only the tabular's real parent while this holds. Losing
     /// the race must fail, not silently move the tabular a second time.
-    #[sqlx::test]
-    async fn test_rename_from_a_namespace_the_tabular_has_left_fails(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_rename_from_a_namespace_the_tabular_has_left_fails(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
 
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
@@ -1737,8 +1737,8 @@ pub mod tests {
     /// The in-place branch locates the row by id, so it must also require the name the
     /// caller resolved — otherwise a rename that lost a race renames whatever the winner
     /// left behind.
-    #[sqlx::test]
-    async fn test_in_place_rename_from_a_stale_name_fails(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_in_place_rename_from_a_stale_name_fails(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
 
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
@@ -1801,9 +1801,9 @@ pub mod tests {
     /// two failures below are different code paths: a stale id that happens to equal the
     /// source lands in the in-place branch, where nothing would otherwise notice that the
     /// caller asked for a *move*, and any other stale id lands in the cross-namespace one.
-    #[sqlx::test]
+    #[pgdb::test]
     async fn test_rename_into_a_namespace_that_no_longer_bears_the_destination_name_fails(
-        pool: sqlx::PgPool,
+        pool: pgdb::PgPool,
     ) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
 
@@ -1926,8 +1926,8 @@ pub mod tests {
     /// with the `namespace` row it points at — which `create_tabular` never does, since it
     /// copies the name from that row. Comparing the two ids instead is also what the
     /// caller's authorizer re-parenting compares, so the two cannot drift.
-    #[sqlx::test]
-    async fn test_case_only_namespace_difference_renames_in_place(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_case_only_namespace_difference_renames_in_place(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
 
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
@@ -1974,8 +1974,8 @@ pub mod tests {
     /// A move must store the destination namespace's own spelling, not the caller's. The
     /// destination is matched under a case-insensitive collation, so the two can differ, and the
     /// denormalised path would then disagree with the namespace row it points at.
-    #[sqlx::test]
-    async fn test_rename_across_namespaces_stores_the_namespace_spelling(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_rename_across_namespaces_stores_the_namespace_spelling(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
 
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
@@ -2024,7 +2024,7 @@ pub mod tests {
         );
 
         let stored: Vec<String> =
-            sqlx::query_scalar("SELECT tabular_namespace_name FROM tabular WHERE tabular_id = $1")
+            pgdb::query_scalar("SELECT tabular_namespace_name FROM tabular WHERE tabular_id = $1")
                 .bind(*table.table_id)
                 .fetch_one(&pool)
                 .await
@@ -2038,8 +2038,8 @@ pub mod tests {
 
     /// The destination id is random because the namespace was never created: an id no row
     /// carries is what the caller would have to pass for a namespace that does not exist.
-    #[sqlx::test]
-    async fn test_rename_to_non_existent_namespace(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_rename_to_non_existent_namespace(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
 
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
@@ -2072,8 +2072,8 @@ pub mod tests {
         transaction.rollback().await.unwrap();
     }
 
-    #[sqlx::test]
-    async fn test_rename_onto_occupied_name_conflicts(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_rename_onto_occupied_name_conflicts(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
 
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
@@ -2108,8 +2108,8 @@ pub mod tests {
         transaction.rollback().await.unwrap();
     }
 
-    #[sqlx::test]
-    async fn test_rename_across_namespaces_onto_occupied_name_conflicts(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_rename_across_namespaces_onto_occupied_name_conflicts(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
 
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
@@ -2150,8 +2150,8 @@ pub mod tests {
         transaction.rollback().await.unwrap();
     }
 
-    #[sqlx::test]
-    async fn test_rename_onto_soft_deleted_name_succeeds(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_rename_onto_soft_deleted_name_succeeds(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
 
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
@@ -2208,9 +2208,9 @@ pub mod tests {
         assert_eq!(infos[0].tabular_id(), source.table_id.into());
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn test_by_ident_lookup_with_dropped_prefers_live_then_latest_dropped(
-        pool: sqlx::PgPool,
+        pool: pgdb::PgPool,
     ) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
 
@@ -2283,8 +2283,8 @@ pub mod tests {
         assert_eq!(lookup(live.table_ident).await, vec![live.table_id.into()]);
     }
 
-    #[sqlx::test]
-    async fn test_list_tables(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_list_tables(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
 
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
@@ -2354,8 +2354,8 @@ pub mod tests {
         );
     }
 
-    #[sqlx::test]
-    async fn test_list_tables_pagination(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_list_tables_pagination(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
 
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
@@ -2469,9 +2469,9 @@ pub mod tests {
         assert!(tables.next_token().is_none());
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     #[cfg_attr(test, tracing_test::traced_test)]
-    async fn test_get_id_by_location(pool: sqlx::PgPool) {
+    async fn test_get_id_by_location(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
 
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
@@ -2572,8 +2572,8 @@ pub mod tests {
         assert_eq!(table_info_by_location, None);
     }
 
-    #[sqlx::test]
-    async fn test_cannot_get_table_of_inactive_warehouse(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_cannot_get_table_of_inactive_warehouse(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
 
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
@@ -2595,8 +2595,8 @@ pub mod tests {
         assert!(r.is_empty());
     }
 
-    #[sqlx::test]
-    async fn test_drop_table(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_drop_table(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
 
         let (project_id, warehouse_id) =
@@ -2694,8 +2694,8 @@ pub mod tests {
         );
     }
 
-    #[sqlx::test]
-    async fn test_rename_to_different_case(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_rename_to_different_case(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
 
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
@@ -2773,8 +2773,8 @@ pub mod tests {
         assert_eq!(info.tabular_ident().name, "My_Table");
     }
 
-    #[sqlx::test]
-    async fn test_list_tables_case_insensitive_namespace(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_list_tables_case_insensitive_namespace(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
 
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
@@ -2917,13 +2917,13 @@ pub mod tests {
 
     /// Count rows in `table` scoped to one warehouse + table pair.
     async fn row_count(
-        pool: &sqlx::PgPool,
+        pool: &pgdb::PgPool,
         table: &str,
         wh: WarehouseId,
         table_id: TableId,
     ) -> i64 {
         let q = format!("SELECT count(*) FROM {table} WHERE warehouse_id=$1 AND tabular_id=$2");
-        sqlx::query_scalar(sqlx::AssertSqlSafe(q))
+        pgdb::query_scalar(pgdb::AssertSqlSafe(q))
             .bind(*wh)
             .bind(*table_id)
             .fetch_one(pool)
@@ -2933,8 +2933,8 @@ pub mod tests {
 
     // ── A. Load assembly ─────────────────────────────────────────────────────
 
-    #[sqlx::test]
-    async fn load_returns_assembled_nested_schema(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn load_returns_assembled_nested_schema(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (_, wh) = initialize_warehouse(state.clone(), None, None, None, true).await;
         let (table_id, persisted) =
@@ -2956,8 +2956,8 @@ pub mod tests {
         assert_eq!(md.current_schema().as_ref(), &persisted);
     }
 
-    #[sqlx::test]
-    async fn load_returns_all_schema_versions(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn load_returns_all_schema_versions(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (_, wh) = initialize_warehouse(state.clone(), None, None, None, true).await;
         let (table_id, s0) = create_table_with_schema(state.clone(), wh, two_col()).await;
@@ -3010,8 +3010,8 @@ pub mod tests {
         );
     }
 
-    #[sqlx::test]
-    async fn empty_non_current_schema_reloads_present(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn empty_non_current_schema_reloads_present(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (_, wh) = initialize_warehouse(state.clone(), None, None, None, true).await;
         let (table_id, s0) = create_table_with_schema(state.clone(), wh, two_col()).await;
@@ -3054,14 +3054,14 @@ pub mod tests {
         assert!(empty_loaded.as_struct().fields().is_empty());
     }
 
-    #[sqlx::test]
-    async fn empty_current_schema_fails_loud(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn empty_current_schema_fails_loud(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (_, wh) = initialize_warehouse(state.clone(), None, None, None, true).await;
         let (table_id, s0) = create_table_with_schema(state.clone(), wh, two_col()).await;
 
         // Simulate lost schema_field rows for the CURRENT schema (its anchor row remains).
-        sqlx::query("DELETE FROM schema_field WHERE warehouse_id = $1 AND tabular_id = $2 AND schema_id = $3")
+        pgdb::query("DELETE FROM schema_field WHERE warehouse_id = $1 AND tabular_id = $2 AND schema_id = $3")
             .bind(*wh)
             .bind(*table_id)
             .bind(s0.schema_id())
@@ -3088,8 +3088,8 @@ pub mod tests {
 
     // ── B. tabular_field refcount GC ───────────────────────────────────────
 
-    #[sqlx::test]
-    async fn gc_reaps_identity_when_last_schema_removed(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn gc_reaps_identity_when_last_schema_removed(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (_, wh) = initialize_warehouse(state.clone(), None, None, None, true).await;
         let (table_id, s0) = create_table_with_schema(state.clone(), wh, two_col()).await;
@@ -3107,8 +3107,8 @@ pub mod tests {
         assert_eq!(row_count(&pool, "schema_field", wh, table_id).await, 0);
     }
 
-    #[sqlx::test]
-    async fn gc_keeps_identity_referenced_by_another_schema(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn gc_keeps_identity_referenced_by_another_schema(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (_, wh) = initialize_warehouse(state.clone(), None, None, None, true).await;
         let (table_id, s0) = create_table_with_schema(state.clone(), wh, two_col()).await;
@@ -3159,15 +3159,15 @@ pub mod tests {
         assert_eq!(row_count(&pool, "tabular_field", wh, table_id).await, 0);
     }
 
-    #[sqlx::test]
-    async fn gc_whole_table_drop_cascades(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn gc_whole_table_drop_cascades(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (_, wh) = initialize_warehouse(state.clone(), None, None, None, true).await;
         let (table_id, _) = create_table_with_schema(state.clone(), wh, two_col()).await;
 
         assert_eq!(row_count(&pool, "tabular_field", wh, table_id).await, 2);
 
-        sqlx::query(r#"DELETE FROM tabular WHERE warehouse_id=$1 AND tabular_id=$2"#)
+        pgdb::query(r#"DELETE FROM tabular WHERE warehouse_id=$1 AND tabular_id=$2"#)
             .bind(*wh)
             .bind(*table_id)
             .execute(&pool)
@@ -3182,7 +3182,7 @@ pub mod tests {
     /// with schema id 0 on `main`, and both statistics files for snapshot 1. Each table has its
     /// own namespace.
     struct SchemalessSnapshotTable {
-        pool: sqlx::PgPool,
+        pool: pgdb::PgPool,
         warehouse_id: WarehouseId,
         namespace_id: NamespaceId,
         table_ident: TableIdent,
@@ -3192,7 +3192,7 @@ pub mod tests {
 
     impl SchemalessSnapshotTable {
         /// Two such tables in one new warehouse.
-        async fn pair(pool: sqlx::PgPool) -> (Self, Self) {
+        async fn pair(pool: pgdb::PgPool) -> (Self, Self) {
             let state = CatalogState::from_pools(pool.clone(), pool.clone());
             let (_, warehouse_id) = initialize_warehouse(state, None, None, None, true).await;
             (
@@ -3201,7 +3201,7 @@ pub mod tests {
             )
         }
 
-        async fn create(pool: sqlx::PgPool, warehouse_id: WarehouseId) -> Self {
+        async fn create(pool: pgdb::PgPool, warehouse_id: WarehouseId) -> Self {
             let state = CatalogState::from_pools(pool.clone(), pool.clone());
             let namespace =
                 NamespaceIdent::from_vec(vec![format!("ns_{}", Uuid::now_v7())]).unwrap();
@@ -3329,7 +3329,7 @@ pub mod tests {
         /// Rows of this table in `table_snapshot`, `table_statistics`, `partition_statistics`
         /// and `table_refs`.
         async fn snapshot_rows(&self) -> (i64, i64, i64, i64) {
-            sqlx::query_as(
+            pgdb::query_as(
                 r#"SELECT
                     (SELECT count(*) FROM table_snapshot WHERE warehouse_id = $1 AND table_id = $2),
                     (SELECT count(*) FROM table_statistics WHERE warehouse_id = $1 AND table_id = $2),
@@ -3361,8 +3361,8 @@ pub mod tests {
     /// Dropping a table removes all of its snapshots, also those without a schema id, and their
     /// statistics. The other table keeps all of its rows, and the same file registers again
     /// under the same table id.
-    #[sqlx::test]
-    async fn hard_drop_removes_snapshots_without_schema_id(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn hard_drop_removes_snapshots_without_schema_id(pool: pgdb::PgPool) {
         let (table, other) = SchemalessSnapshotTable::pair(pool).await;
         assert_eq!(table.snapshot_rows().await, (2, 1, 1, 1));
         assert_eq!(other.snapshot_rows().await, (2, 1, 1, 1));
@@ -3378,8 +3378,8 @@ pub mod tests {
     }
 
     /// `convalidated` of the key from `table_snapshot` to `"table"`, `None` if it is missing.
-    async fn snapshot_table_key(pool: &sqlx::PgPool) -> Option<bool> {
-        sqlx::query_scalar(
+    async fn snapshot_table_key(pool: &pgdb::PgPool) -> Option<bool> {
+        pgdb::query_scalar(
             "SELECT convalidated FROM pg_constraint \
              WHERE conrelid = 'table_snapshot'::regclass AND conname = 'table_snapshot_table_id_fkey'",
         )
@@ -3393,10 +3393,10 @@ pub mod tests {
 
     /// Applies the migrations whose version `include` accepts, with sqlx's migrator, which runs
     /// no step after the commit.
-    async fn apply_migrations(pool: &sqlx::PgPool, include: impl Fn(i64) -> bool) {
-        use sqlx::migrate::Migrate as _;
+    async fn apply_migrations(pool: &pgdb::PgPool, include: impl Fn(i64) -> bool) {
+        use pgdb::migrate::Migrate as _;
 
-        let migrator = sqlx::migrate!();
+        let migrator = pgdb::migrate!();
         assert!(migrator.iter().any(|m| m.version == KEY_MIGRATION));
         let mut conn = pool.acquire().await.unwrap();
         conn.ensure_migrations_table("_sqlx_migrations")
@@ -3407,14 +3407,14 @@ pub mod tests {
         }
     }
 
-    async fn migrate_to_before_the_key(pool: &sqlx::PgPool) {
+    async fn migrate_to_before_the_key(pool: &pgdb::PgPool) {
         apply_migrations(pool, |version| version < KEY_MIGRATION).await;
     }
 
     /// A new install: in the empty catalog the migration adds the key without validating it, and
     /// the same `migrate` validates it after the commit.
-    #[sqlx::test(migrations = false)]
-    async fn migrate_validates_the_key_the_migration_added(pool: sqlx::PgPool) {
+    #[pgdb::test(migrations = false)]
+    async fn migrate_validates_the_key_the_migration_added(pool: pgdb::PgPool) {
         crate::migrations::migrate_core_only(&pool).await.unwrap();
         assert_eq!(snapshot_table_key(&pool).await, Some(true));
     }
@@ -3422,8 +3422,8 @@ pub mod tests {
     /// The migration leaves the key out of a catalog with tables. The next `migrate` adds it after
     /// the commit, although no migration is left to apply, removes what drops left behind and
     /// validates it. The same file then registers again under the same table id.
-    #[sqlx::test(migrations = false)]
-    async fn migrate_adds_the_key_the_migration_left_out(pool: sqlx::PgPool) {
+    #[pgdb::test(migrations = false)]
+    async fn migrate_adds_the_key_the_migration_left_out(pool: pgdb::PgPool) {
         migrate_to_before_the_key(&pool).await;
         let (table, other) = SchemalessSnapshotTable::pair(pool.clone()).await;
         hard_drop(&table).await;
@@ -3444,10 +3444,10 @@ pub mod tests {
     }
 
     /// Returns once a session of this test's database waits for `mode` on `table_snapshot`.
-    async fn wait_for_snapshot_lock_request(pool: &sqlx::PgPool, mode: &str) {
+    async fn wait_for_snapshot_lock_request(pool: &pgdb::PgPool, mode: &str) {
         let waiting = async {
             loop {
-                let waiting: bool = sqlx::query_scalar(
+                let waiting: bool = pgdb::query_scalar(
                     "SELECT EXISTS (SELECT 1 FROM pg_locks \
                      WHERE database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
                      AND relation = 'table_snapshot'::regclass AND mode = $1 AND NOT granted)",
@@ -3471,15 +3471,15 @@ pub mod tests {
     /// up on the key after its bounded retries and succeeds without it. Then another session also
     /// holds `SHARE UPDATE EXCLUSIVE`, as a vacuum does. The next `migrate` waits for both
     /// sessions, adds the key, removes what drops left behind and validates the key.
-    #[sqlx::test(migrations = false)]
-    async fn migrate_succeeds_while_other_sessions_keep_both_tables_busy(pool: sqlx::PgPool) {
+    #[pgdb::test(migrations = false)]
+    async fn migrate_succeeds_while_other_sessions_keep_both_tables_busy(pool: pgdb::PgPool) {
         migrate_to_before_the_key(&pool).await;
         let (table, other) = SchemalessSnapshotTable::pair(pool.clone()).await;
         hard_drop(&table).await;
         assert_eq!(table.snapshot_rows().await, (1, 1, 0, 0));
 
         let mut writer = pool.begin().await.unwrap();
-        sqlx::query(r#"LOCK TABLE table_snapshot, "table" IN ROW EXCLUSIVE MODE"#)
+        pgdb::query(r#"LOCK TABLE table_snapshot, "table" IN ROW EXCLUSIVE MODE"#)
             .execute(&mut *writer)
             .await
             .unwrap();
@@ -3488,7 +3488,7 @@ pub mod tests {
         assert_eq!(table.snapshot_rows().await, (1, 1, 0, 0));
 
         let mut vacuum = pool.begin().await.unwrap();
-        sqlx::query(r#"LOCK TABLE table_snapshot, "table" IN SHARE UPDATE EXCLUSIVE MODE"#)
+        pgdb::query(r#"LOCK TABLE table_snapshot, "table" IN SHARE UPDATE EXCLUSIVE MODE"#)
             .execute(&mut *vacuum)
             .await
             .unwrap();
@@ -3509,8 +3509,8 @@ pub mod tests {
 
     /// A recursive namespace drop deletes its tabulars in bulk. It removes the snapshots without
     /// schema id and their statistics. The table in the other namespace keeps all of its rows.
-    #[sqlx::test]
-    async fn recursive_namespace_drop_removes_snapshots_without_schema_id(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn recursive_namespace_drop_removes_snapshots_without_schema_id(pool: pgdb::PgPool) {
         let (table, other) = SchemalessSnapshotTable::pair(pool).await;
         assert_eq!(table.snapshot_rows().await, (2, 1, 1, 1));
 
@@ -3534,15 +3534,15 @@ pub mod tests {
 
     /// Create-side invariant: the schema_field -> tabular_field FK rejects a field row with no
     /// identity anchor.
-    #[sqlx::test]
-    async fn schema_field_requires_tabular_field_anchor(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn schema_field_requires_tabular_field_anchor(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (_, wh) = initialize_warehouse(state.clone(), None, None, None, true).await;
         let (table_id, _) = create_table_with_schema(state.clone(), wh, two_col()).await;
 
         // field_id 9999 has no tabular_field anchor; (warehouse_id, tabular_id) is valid and
         // (schema_id 0, field_id 9999) is free, so only the tabular_field FK can fail here.
-        let err = sqlx::query(
+        let err = pgdb::query(
             r#"INSERT INTO schema_field
                 (warehouse_id, tabular_id, schema_id, field_id, ordinal, name, required,
                  type_kind, is_identifier)
@@ -3568,13 +3568,13 @@ pub mod tests {
     /// table with many overlapping schema versions. Run with:
     ///   cargo test -p lakekeeper-storage-postgres --all-features \
     ///     bench_old_jsonb_vs_new_normalized -- --ignored --nocapture
-    #[sqlx::test]
+    #[pgdb::test]
     #[ignore = "benchmark: run explicitly with --ignored --nocapture"]
-    async fn bench_old_jsonb_vs_new_normalized(pool: sqlx::PgPool) {
+    async fn bench_old_jsonb_vs_new_normalized(pool: pgdb::PgPool) {
         use std::time::Instant;
 
         use iceberg::spec::{NestedField, NestedFieldRef, PrimitiveType, Schema, Type};
-        use sqlx::Row;
+        use pgdb::Row;
 
         const NCOLS: i32 = 500;
         const NVERS: i32 = 20;
@@ -3618,7 +3618,7 @@ pub mod tests {
         txn.commit().await.unwrap();
         let new_write = t.elapsed();
 
-        let new_rows: i64 = sqlx::query_scalar(
+        let new_rows: i64 = pgdb::query_scalar(
             "SELECT count(*) FROM schema_field WHERE warehouse_id=$1 AND tabular_id=$2 AND schema_id>=$3",
         )
         .bind(*wh)
@@ -3641,7 +3641,7 @@ pub mod tests {
                    FROM schema_field WHERE warehouse_id=$1 AND tabular_id=$2 AND schema_id>=$3
                    ORDER BY schema_id, parent_field_id, ordinal"#;
             let t = Instant::now();
-            let rows = sqlx::query(q)
+            let rows = pgdb::query(q)
                 .bind(*wh)
                 .bind(*tbl_new)
                 .bind(BASE)
@@ -3721,7 +3721,7 @@ pub mod tests {
 
         let t = Instant::now();
         let mut txn = pool.begin().await.unwrap();
-        sqlx::query(
+        pgdb::query(
             r#"INSERT INTO table_schema(schema_id, table_id, warehouse_id, schema)
                SELECT sid, tid, $3, s FROM UNNEST($1::int[], $2::uuid[], $4::jsonb[]) u(sid, tid, s)"#,
         )
@@ -3738,7 +3738,7 @@ pub mod tests {
         let (mut old_fetch, mut old_deser) = (Vec::new(), Vec::new());
         for _ in 0..5 {
             let t = Instant::now();
-            let got: Vec<serde_json::Value> = sqlx::query_scalar(
+            let got: Vec<serde_json::Value> = pgdb::query_scalar(
                 "SELECT schema FROM table_schema WHERE warehouse_id=$1 AND table_id=$2 AND schema_id>=$3 AND schema IS NOT NULL",
             )
             .bind(*wh)
@@ -3782,8 +3782,8 @@ pub mod tests {
 
     // ── C. Backfill + freeze ─────────────────────────────────────────────────
 
-    #[sqlx::test]
-    async fn backfill_reproduces_schema_from_jsonb(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn backfill_reproduces_schema_from_jsonb(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (_, wh) = initialize_warehouse(state.clone(), None, None, None, true).await;
         let (table_id, persisted) =
@@ -3791,13 +3791,13 @@ pub mod tests {
 
         let jsonb = serde_json::to_value(&persisted).unwrap();
         let mut txn = pool.begin().await.unwrap();
-        sqlx::query("DELETE FROM schema_field WHERE warehouse_id=$1 AND tabular_id=$2")
+        pgdb::query("DELETE FROM schema_field WHERE warehouse_id=$1 AND tabular_id=$2")
             .bind(*wh)
             .bind(*table_id)
             .execute(&mut *txn)
             .await
             .unwrap();
-        sqlx::query("UPDATE table_schema SET schema=$3 WHERE warehouse_id=$1 AND table_id=$2")
+        pgdb::query("UPDATE table_schema SET schema=$3 WHERE warehouse_id=$1 AND table_id=$2")
             .bind(*wh)
             .bind(*table_id)
             .bind(&jsonb)
@@ -3827,8 +3827,8 @@ pub mod tests {
         assert_eq!(md.current_schema().as_ref(), &persisted);
     }
 
-    #[sqlx::test]
-    async fn freeze_blocks_jsonb_but_allows_null_anchor(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn freeze_blocks_jsonb_but_allows_null_anchor(pool: pgdb::PgPool) {
         use crate::migrations::MigrationHook;
 
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
@@ -3844,7 +3844,7 @@ pub mod tests {
         txn.commit().await.unwrap();
 
         // The new write path (schema = NULL anchor) is permitted under the freeze.
-        sqlx::query(
+        pgdb::query(
             "INSERT INTO table_schema(warehouse_id, table_id, schema_id) VALUES ($1,$2,$3)",
         )
         .bind(*wh)
@@ -3855,7 +3855,7 @@ pub mod tests {
         .expect("NULL-schema anchor insert must be allowed under the freeze");
 
         // A legacy JSONB schema write is rejected with SQLSTATE object_not_in_prerequisite_state.
-        let err = sqlx::query(
+        let err = pgdb::query(
             "INSERT INTO table_schema(warehouse_id, table_id, schema_id, schema) \
              VALUES ($1,$2,$3,$4)",
         )

@@ -6,12 +6,12 @@ use crate::dbutils::DBErrorHandler;
 pub(super) async fn get_or_set_server_id<
     'e,
     'c: 'e,
-    E: sqlx::Executor<'c, Database = sqlx::Postgres>,
+    E: pgdb::Executor<'c, Database = pgdb::Postgres>,
 >(
     connection: E,
 ) -> anyhow::Result<ServerId> {
     let server_id = ServerId::new_random();
-    let existing: uuid::Uuid = sqlx::query_scalar!(
+    let existing: uuid::Uuid = pgdb::query_scalar!(
         r#"
         WITH inserted AS (
             INSERT INTO server (single_row, server_id, open_for_bootstrap, terms_accepted)
@@ -36,11 +36,11 @@ pub(super) async fn get_or_set_server_id<
 pub(super) async fn get_validation_data<
     'e,
     'c: 'e,
-    E: sqlx::Executor<'c, Database = sqlx::Postgres>,
+    E: pgdb::Executor<'c, Database = pgdb::Postgres>,
 >(
     connection: E,
 ) -> std::result::Result<ServerInfo, ErrorModel> {
-    let server = sqlx::query!(
+    let server = pgdb::query!(
         r#"
         SELECT
             server_id, open_for_bootstrap, terms_accepted
@@ -88,11 +88,11 @@ pub(super) async fn get_validation_data<
 pub(super) async fn reopen_for_bootstrap<
     'e,
     'c: 'e,
-    E: sqlx::Executor<'c, Database = sqlx::Postgres>,
+    E: pgdb::Executor<'c, Database = pgdb::Postgres>,
 >(
     connection: E,
 ) -> Result<ServerId> {
-    let row = sqlx::query!(
+    let row = pgdb::query!(
         r#"
         UPDATE server
         SET open_for_bootstrap = true
@@ -115,12 +115,12 @@ pub(super) async fn reopen_for_bootstrap<
     }
 }
 
-pub(super) async fn bootstrap<'e, 'c: 'e, E: sqlx::Executor<'c, Database = sqlx::Postgres>>(
+pub(super) async fn bootstrap<'e, 'c: 'e, E: pgdb::Executor<'c, Database = pgdb::Postgres>>(
     terms_accepted: bool,
     connection: E,
 ) -> Result<bool> {
     // The table has a restriction that only one row can exist
-    let result = sqlx::query!(
+    let result = pgdb::query!(
         r#"
         UPDATE server
         SET open_for_bootstrap = false, terms_accepted = $1
@@ -135,7 +135,7 @@ pub(super) async fn bootstrap<'e, 'c: 'e, E: sqlx::Executor<'c, Database = sqlx:
     let success = match result {
         Ok(_) => true,
         Err(e) => match &e {
-            sqlx::Error::RowNotFound => false,
+            pgdb::Error::RowNotFound => false,
             _ => {
                 return Err(e
                     .into_error_model("Error while bootstrapping Server. No server found. Please run migration first.".to_string())
@@ -149,12 +149,12 @@ pub(super) async fn bootstrap<'e, 'c: 'e, E: sqlx::Executor<'c, Database = sqlx:
 
 #[cfg(test)]
 mod test {
-    use sqlx::PgPool;
+    use pgdb::PgPool;
 
     use super::*;
     use crate::{CatalogState, migrations::migrate_core_only};
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn test_bootstrap(pool: PgPool) {
         migrate_core_only(&pool).await.unwrap();
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
@@ -173,7 +173,7 @@ mod test {
         assert!(!success);
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn test_reopen_for_bootstrap_round_trip(pool: PgPool) {
         migrate_core_only(&pool).await.unwrap();
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
@@ -215,7 +215,7 @@ mod test {
         assert!(success, "bootstrap should succeed after reopen");
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn test_get_or_set_server_id(pool: PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
 
@@ -237,7 +237,7 @@ mod test {
         assert_eq!(server_id_1, server_id_2);
 
         // Verify only one server exists in the database
-        let server_count = sqlx::query!("SELECT COUNT(*) as count FROM server")
+        let server_count = pgdb::query!("SELECT COUNT(*) as count FROM server")
             .fetch_one(&state.read_pool())
             .await
             .unwrap();

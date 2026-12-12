@@ -47,13 +47,13 @@ impl EndpointStatisticsSink for PostgresStatisticsSink {
 
 #[derive(Debug)]
 pub struct PostgresStatisticsSink {
-    read_pool: sqlx::PgPool,
-    write_pool: sqlx::PgPool,
+    read_pool: pgdb::PgPool,
+    write_pool: pgdb::PgPool,
 }
 
 impl PostgresStatisticsSink {
     #[must_use]
-    pub fn new(read_pool: sqlx::PgPool, write_pool: sqlx::PgPool) -> Self {
+    pub fn new(read_pool: pgdb::PgPool, write_pool: pgdb::PgPool) -> Self {
         Self {
             read_pool,
             write_pool,
@@ -151,7 +151,7 @@ impl PostgresStatisticsSink {
             "Inserting '{final_count}' aggregated stats records (reduced from '{endpoint_calls_total}' raw datapoints)"
         );
 
-        sqlx::query!(r#"INSERT INTO endpoint_statistics (project_id, warehouse_id, matched_path, status_code, count, timestamp)
+        pgdb::query!(r#"INSERT INTO endpoint_statistics (project_id, warehouse_id, matched_path, status_code, count, timestamp)
                         SELECT
                             project_id,
                             warehouse,
@@ -179,13 +179,13 @@ impl PostgresStatisticsSink {
     }
 }
 
-async fn resolve_projects<'c, 'e: 'c, E: sqlx::Executor<'c, Database = sqlx::Postgres>>(
+async fn resolve_projects<'c, 'e: 'c, E: pgdb::Executor<'c, Database = pgdb::Postgres>>(
     stats: &Arc<HashMap<ArcProjectId, HashMap<EndpointIdentifier, i64>>>,
     conn: E,
 ) -> lakekeeper::api::Result<XXHashSet<ArcProjectId>> {
     let projects = stats.keys().map(ToString::to_string).collect_vec();
     tracing::debug!("Resolving '{}' project ids.", projects.len());
-    let resolved_projects: XXHashSet<ArcProjectId> = sqlx::query!(
+    let resolved_projects: XXHashSet<ArcProjectId> = pgdb::query!(
         r#"SELECT true as "exists!", project_id
                FROM project
                WHERE project_id = ANY($1::text[])"#,
@@ -213,7 +213,7 @@ async fn resolve_projects<'c, 'e: 'c, E: sqlx::Executor<'c, Database = sqlx::Pos
     Ok(resolved_projects)
 }
 
-async fn resolve_warehouses<'c, 'e: 'c, E: sqlx::Executor<'c, Database = sqlx::Postgres>>(
+async fn resolve_warehouses<'c, 'e: 'c, E: pgdb::Executor<'c, Database = pgdb::Postgres>>(
     stats: &Arc<HashMap<ArcProjectId, HashMap<EndpointIdentifier, i64>>>,
     conn: E,
 ) -> lakekeeper::api::Result<HashMap<(String, String), Uuid>> {
@@ -229,7 +229,7 @@ async fn resolve_warehouses<'c, 'e: 'c, E: sqlx::Executor<'c, Database = sqlx::P
         .unique()
         .unzip();
 
-    Ok(sqlx::query!(
+    Ok(pgdb::query!(
         r#"SELECT project_id, warehouse_name, warehouse_id
                FROM warehouse
                WHERE (project_id, warehouse_name) IN (

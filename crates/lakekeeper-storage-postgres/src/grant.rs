@@ -52,7 +52,7 @@ use lakekeeper::{
         },
     },
 };
-use sqlx::{Postgres, Transaction};
+use pgdb::{Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::{
@@ -65,7 +65,7 @@ use crate::{
 /// views and generic tables share one value, because `tabular` already records which
 /// of the three an id refers to and a second copy here could disagree with it. Readers
 /// recover the distinction by joining `tabular`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, sqlx::Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, pgdb::Type)]
 #[sqlx(type_name = "grant_resource_type", rename_all = "kebab-case")]
 enum StoredResourceType {
     Server,
@@ -134,12 +134,12 @@ const GRANT_APPLY_LOCK_SEED: i64 = 0x6772_616E_7461_706C;
 /// cannot take it. A deadlock there is expected under load, and must reach the caller
 /// as a retriable conflict rather than a 503 that reads as "backend down" and stops
 /// them retrying.
-fn map_write_error(err: sqlx::Error) -> ApplyGrantsStoreError {
+fn map_write_error(err: pgdb::Error) -> ApplyGrantsStoreError {
     match &err {
-        sqlx::Error::Database(db) if db.is_foreign_key_violation() => {
+        pgdb::Error::Database(db) if db.is_foreign_key_violation() => {
             GrantTargetNotFound::new().into()
         }
-        sqlx::Error::Database(db) if matches!(db.code().as_deref(), Some("55P03" | "40P01")) => {
+        pgdb::Error::Database(db) if matches!(db.code().as_deref(), Some("55P03" | "40P01")) => {
             GrantLockTimeout::new().into()
         }
         _ => err.into_catalog_backend_error().into(),
@@ -218,12 +218,12 @@ async fn lock_resources(
         return Ok(());
     }
 
-    sqlx::query("SET LOCAL lock_timeout = '3s'")
+    pgdb::query("SET LOCAL lock_timeout = '3s'")
         .execute(&mut **transaction)
         .await
         .map_err(DBErrorHandler::into_catalog_backend_error)?;
     for key in keys {
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, $2))")
+        pgdb::query("SELECT pg_advisory_xact_lock(hashtextextended($1, $2))")
             .bind(key)
             .bind(GRANT_APPLY_LOCK_SEED)
             .execute(&mut **transaction)
@@ -533,7 +533,7 @@ async fn require_users_exist(
     }
     user_ids.sort_unstable();
     user_ids.dedup();
-    let found = sqlx::query_scalar!(r#"SELECT id FROM users WHERE id = ANY($1)"#, &user_ids)
+    let found = pgdb::query_scalar!(r#"SELECT id FROM users WHERE id = ANY($1)"#, &user_ids)
         .fetch_all(&mut **transaction)
         .await
         .map_err(DBErrorHandler::into_catalog_backend_error)?;
@@ -551,7 +551,7 @@ async fn require_tabular_kind(
         return Ok(());
     };
     let columns = ResourceColumns::of(resource);
-    let found = sqlx::query_scalar!(
+    let found = pgdb::query_scalar!(
         r#"
         SELECT EXISTS (
             SELECT 1 FROM tabular
@@ -616,12 +616,12 @@ pub(crate) async fn insert_grants_bounded(
     if specs.is_empty() {
         return Ok(Vec::new());
     }
-    sqlx::query("SET LOCAL lock_timeout = '3s'")
+    pgdb::query("SET LOCAL lock_timeout = '3s'")
         .execute(&mut **transaction)
         .await
         .map_err(DBErrorHandler::into_catalog_backend_error)?;
     let created = insert_grants(specs, transaction).await?;
-    sqlx::query("SET LOCAL lock_timeout = DEFAULT")
+    pgdb::query("SET LOCAL lock_timeout = DEFAULT")
         .execute(&mut **transaction)
         .await
         .map_err(DBErrorHandler::into_catalog_backend_error)?;
@@ -659,7 +659,7 @@ pub(crate) async fn insert_grants(
 
     // The insert is wrapped in a CTE because RETURNING cannot join, and the tabular
     // kind the rows do not store has to come back with them.
-    let rows = sqlx::query_as!(
+    let rows = pgdb::query_as!(
         GrantAssignmentRow,
         r#"
         WITH inserted AS (
@@ -791,7 +791,7 @@ async fn delete_user_grants_on_resource(
     transaction: &mut Transaction<'_, Postgres>,
 ) -> Result<Vec<GrantSpec>, ApplyGrantsStoreError> {
     let resource_columns = ResourceColumns::of(resource);
-    let rows = sqlx::query_as!(
+    let rows = pgdb::query_as!(
         GrantAssignmentRow,
         r#"
         DELETE FROM grant_assignment ga
@@ -857,7 +857,7 @@ async fn delete_role_grants_on_resource(
     transaction: &mut Transaction<'_, Postgres>,
 ) -> Result<Vec<GrantSpec>, ApplyGrantsStoreError> {
     let resource_columns = ResourceColumns::of(resource);
-    let rows = sqlx::query_as!(
+    let rows = pgdb::query_as!(
         GrantAssignmentRow,
         r#"
         DELETE FROM grant_assignment ga
@@ -914,7 +914,7 @@ pub(crate) async fn delete_grants_for_user(
     user_id: &UserId,
     transaction: &mut Transaction<'_, Postgres>,
 ) -> Result<Vec<GrantSpec>, ApplyGrantsStoreError> {
-    let rows = sqlx::query_as!(
+    let rows = pgdb::query_as!(
         GrantAssignmentRow,
         r#"
         WITH deleted AS (
@@ -954,7 +954,7 @@ pub(crate) async fn count_grants_for_role(
     role_id: RoleId,
     transaction: &mut Transaction<'_, Postgres>,
 ) -> Result<u64, CatalogBackendError> {
-    let count = sqlx::query_scalar!(
+    let count = pgdb::query_scalar!(
         r#"
         SELECT count(*) AS "count!"
         FROM grant_assignment
@@ -982,7 +982,7 @@ pub(crate) async fn list_grants<'e, 'c: 'e, E>(
     connection: E,
 ) -> Result<ListGrantsResultPage, ListGrantsStoreError>
 where
-    E: sqlx::Executor<'c, Database = sqlx::Postgres>,
+    E: pgdb::Executor<'c, Database = pgdb::Postgres>,
 {
     let page = PageBounds::of(pagination)?;
 
@@ -1175,10 +1175,10 @@ async fn select_grants_on_resource<'e, 'c: 'e, E>(
     connection: E,
 ) -> Result<Vec<GrantAssignmentRow>, ListGrantsStoreError>
 where
-    E: sqlx::Executor<'c, Database = sqlx::Postgres>,
+    E: pgdb::Executor<'c, Database = pgdb::Postgres>,
 {
     let columns = ResourceColumns::of(resource);
-    sqlx::query_as!(
+    pgdb::query_as!(
         GrantAssignmentRow,
         r#"
         SELECT
@@ -1264,9 +1264,9 @@ async fn select_grants_in_project<'e, 'c: 'e, E>(
     connection: E,
 ) -> Result<Vec<GrantAssignmentRow>, ListGrantsStoreError>
 where
-    E: sqlx::Executor<'c, Database = sqlx::Postgres>,
+    E: pgdb::Executor<'c, Database = pgdb::Postgres>,
 {
-    sqlx::query_as!(
+    pgdb::query_as!(
         GrantAssignmentRow,
         r#"
         SELECT
@@ -1345,7 +1345,7 @@ pub(crate) async fn list_grants_on_resources<'e, 'c: 'e, E>(
     connection: E,
 ) -> Result<Vec<GrantSpec>, ListGrantsStoreError>
 where
-    E: sqlx::Executor<'c, Database = sqlx::Postgres>,
+    E: pgdb::Executor<'c, Database = pgdb::Postgres>,
 {
     if principals.is_empty() || resources.is_empty() {
         return Ok(Vec::new());
@@ -1455,7 +1455,7 @@ where
         ids.dedup();
     }
 
-    let rows = sqlx::query_as!(
+    let rows = pgdb::query_as!(
         GrantAssignmentRow,
         r#"
         SELECT
@@ -1640,9 +1640,9 @@ pub(crate) async fn count_subtree_namespaces<'e, 'c: 'e, E>(
     connection: E,
 ) -> Result<u64, ListGrantsStoreError>
 where
-    E: sqlx::Executor<'c, Database = sqlx::Postgres>,
+    E: pgdb::Executor<'c, Database = pgdb::Postgres>,
 {
-    let count = sqlx::query_scalar!(
+    let count = pgdb::query_scalar!(
         r#"
         WITH root AS (
             SELECT namespace_name AS path, array_length(namespace_name, 1) AS depth
@@ -1675,12 +1675,12 @@ pub(crate) async fn resolve_ceiling<'e, 'c: 'e, E>(
     connection: E,
 ) -> Result<DateTime<Utc>, CatalogBackendError>
 where
-    E: sqlx::Executor<'c, Database = sqlx::Postgres>,
+    E: pgdb::Executor<'c, Database = pgdb::Postgres>,
 {
     if let Some(ceiling) = created_before {
         return Ok(ceiling);
     }
-    sqlx::query_scalar!(r#"SELECT now() AS "now!""#)
+    pgdb::query_scalar!(r#"SELECT now() AS "now!""#)
         .fetch_one(connection)
         .await
         .map_err(DBErrorHandler::into_catalog_backend_error)
@@ -1710,9 +1710,9 @@ const SET_SUBTREE_READ_TIMEOUT: &str = "SET LOCAL statement_timeout = '10s'";
 
 /// Map a subtree statement's failure, telling the bounded read's own timeout apart from
 /// any other database error.
-fn map_subtree_read(err: sqlx::Error) -> ListGrantsStoreError {
+fn map_subtree_read(err: pgdb::Error) -> ListGrantsStoreError {
     // 57014 = query_canceled: `statement_timeout` elapsed.
-    if let sqlx::Error::Database(ref db) = err
+    if let pgdb::Error::Database(ref db) = err
         && db.code().as_deref() == Some("57014")
     {
         return SubtreeGrantReadTimeout::new().into();
@@ -1727,13 +1727,13 @@ fn map_subtree_read(err: sqlx::Error) -> ListGrantsStoreError {
 /// every later user of a pooled connection. Nothing is written, so dropping it is the
 /// whole cleanup.
 async fn begin_bounded_read(
-    pool: &sqlx::PgPool,
-) -> Result<sqlx::Transaction<'static, sqlx::Postgres>, ListGrantsStoreError> {
+    pool: &pgdb::PgPool,
+) -> Result<pgdb::Transaction<'static, pgdb::Postgres>, ListGrantsStoreError> {
     let mut transaction = pool
         .begin()
         .await
         .map_err(DBErrorHandler::into_catalog_backend_error)?;
-    sqlx::query(SET_SUBTREE_READ_TIMEOUT)
+    pgdb::query(SET_SUBTREE_READ_TIMEOUT)
         .execute(&mut *transaction)
         .await
         .map_err(DBErrorHandler::into_catalog_backend_error)?;
@@ -1745,7 +1745,7 @@ pub(crate) async fn list_grants_in_subtree(
     filter: &SubtreeGrantFilter,
     page: PageBounds,
     as_of: DateTime<Utc>,
-    pool: &sqlx::PgPool,
+    pool: &pgdb::PgPool,
 ) -> Result<ListSubtreeGrantsResultPage, ListGrantsStoreError> {
     let params = SubtreeParams::of(root, filter, as_of);
 
@@ -1806,9 +1806,9 @@ async fn select_grants_under_namespace<'e, 'c: 'e, E>(
     connection: E,
 ) -> Result<Vec<GrantAssignmentRow>, ListGrantsStoreError>
 where
-    E: sqlx::Executor<'c, Database = sqlx::Postgres>,
+    E: pgdb::Executor<'c, Database = pgdb::Postgres>,
 {
-    sqlx::query_as!(
+    pgdb::query_as!(
         GrantAssignmentRow,
         r#"
         WITH root AS (
@@ -1940,9 +1940,9 @@ async fn select_grants_under_warehouse<'e, 'c: 'e, E>(
     connection: E,
 ) -> Result<Vec<GrantAssignmentRow>, ListGrantsStoreError>
 where
-    E: sqlx::Executor<'c, Database = sqlx::Postgres>,
+    E: pgdb::Executor<'c, Database = pgdb::Postgres>,
 {
-    sqlx::query_as!(
+    pgdb::query_as!(
         GrantAssignmentRow,
         r#"
         WITH ns AS (
@@ -2069,7 +2069,7 @@ pub(crate) async fn select_subtree_grant_candidates(
     root: SubtreeGrantRoot,
     filter: &SubtreeGrantFilter,
     limit: usize,
-    pool: &sqlx::PgPool,
+    pool: &pgdb::PgPool,
 ) -> Result<GrantRevokeCandidates, ListGrantsStoreError> {
     // A revoke always reaches into the recycle bin: an undrop restores a table together
     // with its grants, so leaving those would restore access the caller believes gone.
@@ -2150,7 +2150,7 @@ pub(crate) async fn revoke_grant_candidates(
     // applies, with the cascade from dropping a container, and with user deletion, and
     // such a wait is neither a deadlock nor a constraint failure, so nothing else would
     // end it. Reset afterwards, as `insert_grants_bounded` does.
-    sqlx::query("SET LOCAL lock_timeout = '3s'")
+    pgdb::query("SET LOCAL lock_timeout = '3s'")
         .execute(&mut **transaction)
         .await
         .map_err(DBErrorHandler::into_catalog_backend_error)?;
@@ -2166,7 +2166,7 @@ pub(crate) async fn revoke_grant_candidates(
         SubtreeGrantRoot::Warehouse { .. } => None,
     };
     let root_warehouse = *root.warehouse_id();
-    let rows = sqlx::query_as!(
+    let rows = pgdb::query_as!(
         GrantAssignmentRow,
         r#"
         WITH root AS (
@@ -2226,7 +2226,7 @@ pub(crate) async fn revoke_grant_candidates(
     .await
     .map_err(map_revoke_error)?;
 
-    sqlx::query("SET LOCAL lock_timeout = DEFAULT")
+    pgdb::query("SET LOCAL lock_timeout = DEFAULT")
         .execute(&mut **transaction)
         .await
         .map_err(DBErrorHandler::into_catalog_backend_error)?;
@@ -2237,9 +2237,9 @@ pub(crate) async fn revoke_grant_candidates(
 /// A revoke takes only row locks, so a foreign-key violation is not among its outcomes.
 /// A contended lock still is: `55P03` is `lock_timeout` elapsing, `40P01` the deadlock
 /// detector picking this transaction — both retriable, neither a backend failure.
-fn map_revoke_error(err: sqlx::Error) -> RevokeSubtreeGrantsStoreError {
+fn map_revoke_error(err: pgdb::Error) -> RevokeSubtreeGrantsStoreError {
     match &err {
-        sqlx::Error::Database(db) if matches!(db.code().as_deref(), Some("55P03" | "40P01")) => {
+        pgdb::Error::Database(db) if matches!(db.code().as_deref(), Some("55P03" | "40P01")) => {
             GrantLockTimeout::new().into()
         }
         _ => err.into_catalog_backend_error().into(),
@@ -2256,7 +2256,7 @@ mod tests {
             RoleProviderId, RoleSourceId, TagScope, TagValueSpec,
         },
     };
-    use sqlx::PgPool;
+    use pgdb::PgPool;
 
     use super::*;
     use crate::{
@@ -2266,7 +2266,7 @@ mod tests {
 
     /// `users` requires a NOT-NULL `last_updated_with`; `name` is nullable.
     async fn seed_user(pool: &PgPool, id: &str) -> String {
-        sqlx::query(
+        pgdb::query(
             "INSERT INTO users (id, name, user_type, last_updated_with) \
              VALUES ($1, $1, 'human', 'create-endpoint') ON CONFLICT DO NOTHING",
         )
@@ -2279,7 +2279,7 @@ mod tests {
 
     async fn seed_project(pool: &PgPool) -> String {
         let project_id = format!("proj-{}", Uuid::now_v7());
-        sqlx::query("INSERT INTO project (project_id, project_name) VALUES ($1, $1)")
+        pgdb::query("INSERT INTO project (project_id, project_name) VALUES ($1, $1)")
             .bind(&project_id)
             .execute(pool)
             .await
@@ -2291,7 +2291,7 @@ mod tests {
     async fn seed_role(pool: &PgPool) -> Uuid {
         let project_id = seed_project(pool).await;
         let role_id = Uuid::now_v7();
-        sqlx::query(
+        pgdb::query(
             "INSERT INTO role (id, name, project_id, source_id) VALUES ($1, 'grant-test', $2, $1::text)",
         )
         .bind(role_id)
@@ -2305,7 +2305,7 @@ mod tests {
     /// Seeds a role inside an existing project, unlike [`seed_role`] which makes its own.
     async fn seed_role_in(pool: &PgPool, project_id: &ProjectId, name: &str) -> RoleId {
         let role_id = Uuid::now_v7();
-        sqlx::query(
+        pgdb::query(
             "INSERT INTO role (id, name, project_id, source_id) VALUES ($1, $2, $3, $1::text)",
         )
         .bind(role_id)
@@ -2349,10 +2349,10 @@ mod tests {
 
     // ─── schema constraints ───────────────────────────────────────────────────
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn accepts_server_grant(pool: PgPool) {
         let user = seed_user(&pool, "oidc~alice").await;
-        sqlx::query(
+        pgdb::query(
             "INSERT INTO grant_assignment (principal_type, user_id, resource_type, privilege) \
              VALUES ('user', $1, 'server', 'admin')",
         )
@@ -2362,10 +2362,10 @@ mod tests {
         .expect("server grant inserts");
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn rejects_server_grant_to_a_role(pool: PgPool) {
         let role_id = seed_role(&pool).await;
-        let err = sqlx::query(
+        let err = pgdb::query(
             "INSERT INTO grant_assignment (principal_type, role_id, resource_type, privilege) \
              VALUES ('role', $1, 'server', 'admin')",
         )
@@ -2379,10 +2379,10 @@ mod tests {
         );
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn rejects_namespace_grant_without_warehouse(pool: PgPool) {
         let user = seed_user(&pool, "oidc~alice").await;
-        let err = sqlx::query(
+        let err = pgdb::query(
             "INSERT INTO grant_assignment \
              (principal_type, user_id, resource_type, privilege, namespace_id) \
              VALUES ('user', $1, 'namespace', 'describe', gen_random_uuid())",
@@ -2397,12 +2397,12 @@ mod tests {
         );
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn rejects_two_principals_on_one_grant(pool: PgPool) {
         // Sets both principal columns.
         let user = seed_user(&pool, "oidc~alice").await;
         let role_id = seed_role(&pool).await;
-        let err = sqlx::query(
+        let err = pgdb::query(
             "INSERT INTO grant_assignment \
              (principal_type, user_id, role_id, resource_type, privilege) \
              VALUES ('user', $1, $2, 'server', 'admin')",
@@ -2418,11 +2418,11 @@ mod tests {
         );
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn rejects_principal_type_mismatch(pool: PgPool) {
         let user = seed_user(&pool, "oidc~alice").await;
         let project_id = seed_project(&pool).await;
-        let err = sqlx::query(
+        let err = pgdb::query(
             "INSERT INTO grant_assignment \
              (principal_type, user_id, resource_type, privilege, project_id) \
              VALUES ('role', $1, 'project', 'describe', $2)",
@@ -2438,11 +2438,11 @@ mod tests {
         );
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn unique_rejects_duplicate(pool: PgPool) {
         let user = seed_user(&pool, "oidc~alice").await;
         let insert = || {
-            sqlx::query(
+            pgdb::query(
                 "INSERT INTO grant_assignment (principal_type, user_id, resource_type, privilege) \
                  VALUES ('user', $1, 'server', 'admin')",
             )
@@ -2461,10 +2461,10 @@ mod tests {
         );
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn rejects_overlong_privilege(pool: PgPool) {
         let user = seed_user(&pool, "oidc~alice").await;
-        let err = sqlx::query(
+        let err = pgdb::query(
             "INSERT INTO grant_assignment (principal_type, user_id, resource_type, privilege) \
              VALUES ('user', $1, 'server', repeat('x', 257))",
         )
@@ -2478,12 +2478,12 @@ mod tests {
         );
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn rejects_unknown_resource_type(pool: PgPool) {
         // The enum type rejects the value before any constraint runs, so an unknown
         // resource kind can never reach a row. 22P02 is invalid_text_representation.
         let user = seed_user(&pool, "oidc~alice").await;
-        let err = sqlx::query(
+        let err = pgdb::query(
             "INSERT INTO grant_assignment (principal_type, user_id, resource_type, privilege) \
              VALUES ('user', $1, 'nope', 'admin')",
         )
@@ -2498,10 +2498,10 @@ mod tests {
         );
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn rejects_unknown_principal_type(pool: PgPool) {
         let user = seed_user(&pool, "oidc~alice").await;
-        let err = sqlx::query(
+        let err = pgdb::query(
             "INSERT INTO grant_assignment (principal_type, user_id, resource_type, privilege) \
              VALUES ('group', $1, 'server', 'admin')",
         )
@@ -2518,7 +2518,7 @@ mod tests {
 
     // ─── apply / list ─────────────────────────────────────────────────────────
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn apply_reports_the_exact_delta_and_is_idempotent(pool: PgPool) {
         let user = seed_user(&pool, "oidc~alice").await;
         let spec = user_spec(&user, GrantResource::Server, "admin");
@@ -2564,7 +2564,7 @@ mod tests {
 
     /// A server grant is the one level that populates no resource column, so its
     /// round trip exercises a distinct read path from every other level.
-    #[sqlx::test]
+    #[pgdb::test]
     async fn a_server_grant_round_trips_through_apply_and_list(pool: PgPool) {
         let user = seed_user(&pool, "oidc~alice").await;
         let spec = user_spec(&user, GrantResource::Server, "admin");
@@ -2590,7 +2590,7 @@ mod tests {
         assert!(grants[0].created_at.is_some());
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn a_missing_user_is_named(pool: PgPool) {
         let spec = user_spec("oidc~ghost", GrantResource::Server, "admin");
         let mut txn = pool.begin().await.unwrap();
@@ -2608,7 +2608,7 @@ mod tests {
     /// a tabular's kind — the disagreement is inexpressible rather than rejected. The
     /// same privilege on the same tabular is one row however it was addressed, and it
     /// always reads back as the kind the tabular actually is.
-    #[sqlx::test]
+    #[pgdb::test]
     async fn a_grant_on_a_tabular_takes_the_tabulars_own_kind(pool: PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
@@ -2693,7 +2693,7 @@ mod tests {
 
     /// Revokes are issued one statement per distinct resource. A diff spanning two
     /// resources must still remove exactly the grants it names.
-    #[sqlx::test]
+    #[pgdb::test]
     async fn a_revoke_spanning_two_resources_removes_both(pool: PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
@@ -2752,7 +2752,7 @@ mod tests {
     /// needs for its own foreign-key waits must not outlive it. The diff path sets the
     /// same transaction-local `lock_timeout` and deliberately keeps it — asserted here as
     /// the contrast.
-    #[sqlx::test]
+    #[pgdb::test]
     async fn bootstrapping_grants_leaves_the_transaction_settings_alone(pool: PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
@@ -2764,7 +2764,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(created, vec![spec.clone()]);
-        let timeout: String = sqlx::query_scalar("SHOW lock_timeout")
+        let timeout: String = pgdb::query_scalar("SHOW lock_timeout")
             .fetch_one(&mut *txn)
             .await
             .unwrap();
@@ -2780,7 +2780,7 @@ mod tests {
         apply_grants(std::slice::from_ref(&spec), &[], &mut txn)
             .await
             .unwrap();
-        let timeout: String = sqlx::query_scalar("SHOW lock_timeout")
+        let timeout: String = pgdb::query_scalar("SHOW lock_timeout")
             .fetch_one(&mut *txn)
             .await
             .unwrap();
@@ -2803,7 +2803,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn a_diff_that_revokes_and_regrants_ends_granted(pool: PgPool) {
         // Deletes run before inserts, so the same privilege appearing on both sides
         // resolves to granted rather than revoked.
@@ -2873,7 +2873,7 @@ mod tests {
     /// wait on each other's uncommitted rows until the deadlock detector killed one.
     /// Probed with `pg_try_advisory_xact_lock`, which reports contention instead of
     /// waiting for it.
-    #[sqlx::test]
+    #[pgdb::test]
     async fn applying_a_diff_holds_the_resource_lock_until_commit(pool: PgPool) {
         let alice = seed_user(&pool, "oidc~alice").await;
         let spec = user_spec(&alice, GrantResource::Server, "admin");
@@ -2882,7 +2882,7 @@ mod tests {
             let pool = pool.clone();
             async move {
                 let mut probe = pool.begin().await.unwrap();
-                let free: bool = sqlx::query_scalar(
+                let free: bool = pgdb::query_scalar(
                     "SELECT pg_try_advisory_xact_lock(hashtextextended($1, $2))",
                 )
                 .bind(resource_lock_key(&GrantResource::Server))
@@ -2923,13 +2923,13 @@ mod tests {
     /// The SQLSTATEs must actually reach that mapping. Asserting the rendering alone
     /// would let a typo'd code ship as a 503 that reads as "backend unavailable", which
     /// tells a client to give up rather than retry.
-    #[sqlx::test]
+    #[pgdb::test]
     async fn lock_contention_sqlstates_map_to_the_retriable_error(pool: PgPool) {
         // `lock_timeout` elapsing on the advisory lock. Provoked for real: hold the
         // lock in one transaction, then try to take it in another with a short bound.
         let key = resource_lock_key(&GrantResource::Server);
         let mut holder = pool.begin().await.unwrap();
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, $2))")
+        pgdb::query("SELECT pg_advisory_xact_lock(hashtextextended($1, $2))")
             .bind(&key)
             .bind(GRANT_APPLY_LOCK_SEED)
             .execute(&mut *holder)
@@ -2937,11 +2937,11 @@ mod tests {
             .unwrap();
 
         let mut blocked = pool.begin().await.unwrap();
-        sqlx::query("SET LOCAL lock_timeout = '100ms'")
+        pgdb::query("SET LOCAL lock_timeout = '100ms'")
             .execute(&mut *blocked)
             .await
             .unwrap();
-        let err = sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, $2))")
+        let err = pgdb::query("SELECT pg_advisory_xact_lock(hashtextextended($1, $2))")
             .bind(&key)
             .bind(GRANT_APPLY_LOCK_SEED)
             .execute(&mut *blocked)
@@ -2966,7 +2966,7 @@ mod tests {
     /// is what proves none of them leaks: a mis-bound parameter surfaces as a
     /// neighbour's grant rather than as an error. A second user and an ungranted role
     /// pin the principal narrowing; the decoy resources pin the chain narrowing.
-    #[sqlx::test]
+    #[pgdb::test]
     async fn the_evaluation_fetch_returns_exactly_the_requested_chain(pool: PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (project_id, warehouse_id) =
@@ -2982,13 +2982,13 @@ mod tests {
         let (decoy_table, _) =
             create_table_with_schema(state.clone(), decoy_warehouse, simple_schema()).await;
         let namespace_id: Uuid =
-            sqlx::query_scalar("SELECT namespace_id FROM tabular WHERE tabular_id = $1")
+            pgdb::query_scalar("SELECT namespace_id FROM tabular WHERE tabular_id = $1")
                 .bind(*table_id)
                 .fetch_one(&pool)
                 .await
                 .unwrap();
         let decoy_namespace: Uuid =
-            sqlx::query_scalar("SELECT namespace_id FROM tabular WHERE tabular_id = $1")
+            pgdb::query_scalar("SELECT namespace_id FROM tabular WHERE tabular_id = $1")
                 .bind(*decoy_table)
                 .fetch_one(&pool)
                 .await
@@ -3093,7 +3093,7 @@ mod tests {
 
     /// One read for several principals returns each grant under the principal that holds
     /// it, so a caller may split the result by grantee.
-    #[sqlx::test]
+    #[pgdb::test]
     async fn the_evaluation_fetch_attributes_each_grant_to_its_grantee(pool: PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (project_id, _warehouse_id) =
@@ -3172,7 +3172,7 @@ mod tests {
     /// than the id array beside it. They must stay independent `= ANY` sets: zipping them
     /// positionally would drop every object after the first. Two namespaces and two tables
     /// in one warehouse is the shape that shows it.
-    #[sqlx::test]
+    #[pgdb::test]
     async fn the_evaluation_fetch_matches_every_object_in_one_warehouse(pool: PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
@@ -3183,7 +3183,7 @@ mod tests {
             let (table_id, _) =
                 create_table_with_schema(state.clone(), warehouse_id, simple_schema()).await;
             let namespace_id: Uuid =
-                sqlx::query_scalar("SELECT namespace_id FROM tabular WHERE tabular_id = $1")
+                pgdb::query_scalar("SELECT namespace_id FROM tabular WHERE tabular_id = $1")
                     .bind(*table_id)
                     .fetch_one(&pool)
                     .await
@@ -3219,7 +3219,7 @@ mod tests {
         assert_eq!(fetched, resources);
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn a_cross_warehouse_id_match_is_dropped_not_echoed(pool: PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (_, warehouse_a) = initialize_warehouse(state.clone(), None, None, None, true).await;
@@ -3271,7 +3271,7 @@ mod tests {
     /// keyed code. `namespace_id` is globally unique today, so the cross-request can
     /// only name a pair that does not exist — but the contract accepts arbitrary
     /// resource lists, and the map keying is the only thing enforcing the tightening.
-    #[sqlx::test]
+    #[pgdb::test]
     async fn a_cross_warehouse_namespace_match_is_dropped_not_echoed(pool: PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (_, warehouse_a) = initialize_warehouse(state.clone(), None, None, None, true).await;
@@ -3282,7 +3282,7 @@ mod tests {
         let (table_in_b, _) =
             create_table_with_schema(state.clone(), warehouse_b, simple_schema()).await;
         let namespace_n: Uuid =
-            sqlx::query_scalar("SELECT namespace_id FROM tabular WHERE tabular_id = $1")
+            pgdb::query_scalar("SELECT namespace_id FROM tabular WHERE tabular_id = $1")
                 .bind(*table_in_b)
                 .fetch_one(&pool)
                 .await
@@ -3328,7 +3328,7 @@ mod tests {
     /// The evaluation fetch includes grants on soft-deleted tabulars — undrop needs its
     /// authorization intact. A hygiene `deleted_at` filter added here would break that
     /// silently, so the documented contract is pinned.
-    #[sqlx::test]
+    #[pgdb::test]
     async fn the_evaluation_fetch_includes_grants_on_soft_deleted_tabulars(pool: PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
@@ -3347,7 +3347,7 @@ mod tests {
             .unwrap();
         txn.commit().await.unwrap();
 
-        sqlx::query("UPDATE tabular SET deleted_at = now() WHERE tabular_id = $1")
+        pgdb::query("UPDATE tabular SET deleted_at = now() WHERE tabular_id = $1")
             .bind(*table_id)
             .execute(&pool)
             .await
@@ -3365,7 +3365,7 @@ mod tests {
     /// A principal's own grants and their roles' grants arrive in one fetch: the caller
     /// passes the effective set and the two arms of the principal predicate — which read
     /// different columns — must both contribute.
-    #[sqlx::test]
+    #[pgdb::test]
     async fn the_evaluation_fetch_unions_a_users_grants_with_their_roles(pool: PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (project_id, warehouse_id) =
@@ -3418,7 +3418,7 @@ mod tests {
     /// The two narrowing parameters sit between the resource columns and the keyset in
     /// the statement, so a mis-numbered bind would show up here as rows from the wrong
     /// principal rather than as an error.
-    #[sqlx::test]
+    #[pgdb::test]
     async fn resource_listing_narrows_to_one_principal(pool: PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (project_id, _) = initialize_warehouse(state, None, None, None, true).await;
@@ -3468,7 +3468,7 @@ mod tests {
     /// resource it names. Grants on warehouses, projects and tag definitions each
     /// take a different join, so a listing that only joined warehouses would
     /// silently drop the other two.
-    #[sqlx::test]
+    #[pgdb::test]
     async fn principal_listing_covers_every_project_scoped_resource(pool: PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (project_id, warehouse_id) =
@@ -3547,7 +3547,7 @@ mod tests {
     /// A soft-deleted table still has its row, so its grants survive for undrop.
     /// They must not surface in a principal's access list while the table is in the
     /// trash.
-    #[sqlx::test]
+    #[pgdb::test]
     async fn principal_listing_hides_grants_on_soft_deleted_tables(pool: PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (project_id, warehouse_id) =
@@ -3579,7 +3579,7 @@ mod tests {
         assert_eq!(page.grants.len(), 1);
 
         // Soft-delete the table; the grant row stays but must drop out of the listing.
-        sqlx::query("UPDATE tabular SET deleted_at = now() WHERE tabular_id = $1")
+        pgdb::query("UPDATE tabular SET deleted_at = now() WHERE tabular_id = $1")
             .bind(*table_id)
             .execute(&pool)
             .await
@@ -3606,7 +3606,7 @@ mod tests {
         assert_eq!(page.grants.len(), 1);
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn listing_paginates_on_a_stable_keyset(pool: PgPool) {
         let user = seed_user(&pool, "oidc~alice").await;
         let specs: Vec<_> = ["a", "b", "c"]
@@ -3639,7 +3639,7 @@ mod tests {
         assert_eq!(seen, vec!["a", "b", "c"]);
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn deleting_a_user_removes_their_grants(pool: PgPool) {
         let user = seed_user(&pool, "oidc~alice").await;
         let other = seed_user(&pool, "oidc~bob").await;

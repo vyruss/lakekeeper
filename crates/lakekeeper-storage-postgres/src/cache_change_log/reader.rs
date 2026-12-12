@@ -4,7 +4,7 @@ use chrono::{DateTime, Utc};
 use lakekeeper::service::cache_invalidation::{
     CacheChangeLog, ChangeLogError, LoggedChange, PollOutcome, ResetReason,
 };
-use sqlx::{PgConnection, PgPool};
+use pgdb::{PgConnection, PgPool};
 
 use super::begin_with_timeout;
 
@@ -78,7 +78,7 @@ async fn read_poll(
     statement_timeout: Duration,
     prev: Option<&str>,
     limit: i64,
-) -> sqlx::Result<Poll> {
+) -> pgdb::Result<Poll> {
     let mut tx = begin_with_timeout(conn, statement_timeout).await?;
     // Two branches: transactions running at the previous snapshot, and transactions
     // started after it, below the new snapshot's xmax. A row with a higher xid came from
@@ -87,7 +87,7 @@ async fn read_poll(
     // sees as finished. `pg_current_snapshot()` is the statement's own snapshot, so the rows
     // it reads are those of transactions committed in it. Keys are read without NULLs and as
     // a one-dimensional array, whatever an extension stored; no keys name the whole domain.
-    let rows = sqlx::query!(
+    let rows = pgdb::query!(
         r#"
         WITH s AS (SELECT pg_current_snapshot() AS next),
         changed AS (
@@ -124,7 +124,7 @@ async fn read_poll(
     .fetch_all(&mut *tx)
     .await?;
     tx.commit().await?;
-    let first = rows.first().ok_or(sqlx::Error::RowNotFound)?;
+    let first = rows.first().ok_or(pgdb::Error::RowNotFound)?;
     let poll = Poll {
         in_recovery: first.in_recovery,
         postmaster_start: first.postmaster_start,
@@ -186,7 +186,7 @@ impl CacheChangeLog for PostgresCacheChangeLog {
 mod tests {
     use std::collections::{HashMap, HashSet};
 
-    use sqlx::Connection;
+    use pgdb::Connection;
 
     use super::*;
     use crate::cache_change_log::test_support::{record, record_in};
@@ -214,7 +214,7 @@ mod tests {
         )
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn the_first_poll_starts_the_log_and_returns_nothing(pool: PgPool) {
         record(&pool, "secret", "before").await;
         let mut log = started(&pool).await;
@@ -229,7 +229,7 @@ mod tests {
         assert_eq!(log.poll().await.unwrap(), changes(&[]));
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn a_transaction_running_at_the_start_is_returned_when_it_commits(pool: PgPool) {
         let mut running = pool.begin().await.unwrap();
         record_in(&mut running, "secret", "k").await;
@@ -240,7 +240,7 @@ mod tests {
         assert_eq!(log.poll().await.unwrap(), changes(&[("secret", "k")]));
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn rows_of_more_subtransactions_than_a_snapshot_lists_are_returned(pool: PgPool) {
         // Postgres lists at most 64 subtransactions per backend; beyond that, snapshots
         // are marked overflowed. Rows carry the top-level xid either way.
@@ -267,7 +267,7 @@ mod tests {
         assert_eq!(log.poll().await.unwrap(), changes(&[]));
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn a_transaction_open_across_polls_is_returned_once_after_it_commits(pool: PgPool) {
         let mut log = started(&pool).await;
         let mut long = pool.begin().await.unwrap();
@@ -294,7 +294,7 @@ mod tests {
         assert_eq!(log.poll().await.unwrap(), changes(&[]));
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn malformed_key_arrays_are_read_without_nulls_in_one_dimension(pool: PgPool) {
         let mut log = started(&pool).await;
         for keys in [
@@ -303,7 +303,7 @@ mod tests {
             "ARRAY[['b', 'c'], ['d', 'e']]",
             "'[0:1]={f,g}'::text[]",
         ] {
-            sqlx::query(sqlx::AssertSqlSafe(format!(
+            pgdb::query(pgdb::AssertSqlSafe(format!(
                 "SELECT lakekeeper_record_cache_change('extension_domain', {keys})"
             )))
             .execute(&pool)
@@ -326,12 +326,12 @@ mod tests {
         );
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn a_restored_row_with_the_xid_of_a_running_transaction_is_returned_once(pool: PgPool) {
         let mut log = started(&pool).await;
         let mut running = pool.begin().await.unwrap();
         let xid = record_in(&mut running, "secret", "local").await;
-        sqlx::query(
+        pgdb::query(
             "INSERT INTO cache_change_log (xid, domain, keys)
              VALUES ($1::text::xid8, 'secret', ARRAY['restored'])",
         )
@@ -350,10 +350,10 @@ mod tests {
         assert_eq!(log.poll().await.unwrap(), changes(&[]));
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn rows_with_an_xid_this_server_has_not_reached_are_never_returned(pool: PgPool) {
         // Such rows come from another server, by a dump and restore.
-        sqlx::query(
+        pgdb::query(
             "INSERT INTO cache_change_log (xid, domain, keys)
              VALUES ('1000000000000', 'secret', ARRAY['foreign'])",
         )
@@ -367,7 +367,7 @@ mod tests {
         assert_eq!(log.poll().await.unwrap(), changes(&[]));
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn more_rows_than_a_poll_returns_reset_and_the_next_poll_returns_the_later_changes(
         pool: PgPool,
     ) {
@@ -393,7 +393,7 @@ mod tests {
         assert_eq!(log.poll().await.unwrap(), changes(&[("secret", "later")]));
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn a_poll_past_the_statement_timeout_fails_and_the_next_returns_its_changes(
         pool: PgPool,
     ) {
@@ -401,7 +401,7 @@ mod tests {
         log.statement_timeout = Duration::from_millis(200);
         record(&pool, "secret", "a").await;
         let mut lock = pool.begin().await.unwrap();
-        sqlx::query("LOCK TABLE cache_change_log IN ACCESS EXCLUSIVE MODE")
+        pgdb::query("LOCK TABLE cache_change_log IN ACCESS EXCLUSIVE MODE")
             .execute(&mut *lock)
             .await
             .unwrap();
@@ -411,7 +411,7 @@ mod tests {
         assert_eq!(log.poll().await.unwrap(), changes(&[("secret", "a")]));
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn a_restarted_server_resets_and_the_next_poll_returns_the_later_changes(pool: PgPool) {
         let mut log = started(&pool).await;
         record(&pool, "secret", "a").await;
@@ -425,7 +425,7 @@ mod tests {
         assert_eq!(log.poll().await.unwrap(), changes(&[("secret", "b")]));
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn transaction_ids_going_back_reset(pool: PgPool) {
         let mut log = started(&pool).await;
         log.cursor.as_mut().unwrap().snapshot = "1000000000000:1000000000000:".to_string();
@@ -479,7 +479,7 @@ mod tests {
 
     /// Poll while writers run. Every committed row is returned exactly once, and no row that
     /// was rolled back.
-    #[sqlx::test]
+    #[pgdb::test]
     async fn concurrent_writers_lose_no_committed_row(pool: PgPool) {
         const SEEDS: u64 = 12;
         const WRITERS: u64 = 4;

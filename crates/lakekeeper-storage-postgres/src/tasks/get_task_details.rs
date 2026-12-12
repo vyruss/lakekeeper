@@ -14,7 +14,7 @@ use lakekeeper::{
         },
     },
 };
-use sqlx::postgres::types::PgInterval;
+use pgdb::postgres::types::PgInterval;
 use uuid::Uuid;
 
 use super::TaskEntityTypeDB;
@@ -23,7 +23,7 @@ use crate::{
     tasks::{task_entity_from_db, task_schedule_id_from_db, task_status_from_db},
 };
 
-#[derive(sqlx::FromRow, Debug)]
+#[derive(pgdb::FromRow, Debug)]
 struct TaskDetailsRow {
     pub queue_name: String,
     pub entity_id: Option<uuid::Uuid>,
@@ -156,14 +156,14 @@ pub(crate) async fn get_task_details<'e, 'c: 'e, E>(
     state: E,
 ) -> Result<Option<TaskDetails>, GetTaskDetailsError>
 where
-    E: 'e + sqlx::Executor<'c, Database = sqlx::Postgres>,
+    E: 'e + pgdb::Executor<'c, Database = pgdb::Postgres>,
 {
     let project_id = scope.project_id();
     let warehouse_id = scope.warehouse_id();
 
     // Overwrite necessary due to:
     // https://github.com/launchbadge/sqlx/issues/1266
-    let records = sqlx::query_as!(
+    let records = pgdb::query_as!(
         TaskDetailsRow,
         r#"
         SELECT
@@ -305,7 +305,7 @@ mod tests {
             },
         },
     };
-    use sqlx::{PgPool, postgres::types::PgInterval};
+    use pgdb::{PgPool, postgres::types::PgInterval};
     use uuid::Uuid;
 
     use super::*;
@@ -611,7 +611,7 @@ mod tests {
 
     #[allow(clippy::too_many_arguments)]
     async fn queue_wh_task_helper(
-        conn: &mut sqlx::PgConnection,
+        conn: &mut pgdb::PgConnection,
         queue_name: &TaskQueueName,
         parent_task_id: Option<TaskId>,
         entity_id: WarehouseTaskEntityId,
@@ -648,7 +648,7 @@ mod tests {
         TaskQueueName::from(format!("test-{}", Uuid::now_v7()))
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn test_get_task_details_nonexistent_task(pool: PgPool) {
         let (warehouse_id, project_id) = setup_warehouse(pool.clone()).await;
         let task_id = TaskId::from(Uuid::now_v7());
@@ -668,7 +668,7 @@ mod tests {
         assert!(result.is_none());
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn test_get_task_details_active_task_only(pool: PgPool) {
         let mut conn = pool.acquire().await.unwrap();
         let (warehouse_id, project_id) = setup_warehouse(pool.clone()).await;
@@ -763,7 +763,7 @@ mod tests {
         assert!(result.attempts.is_empty());
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn test_get_task_details_completed_task_only(pool: PgPool) {
         let mut conn = pool.acquire().await.unwrap();
         let (warehouse_id, project_id) = setup_warehouse(pool.clone()).await;
@@ -835,7 +835,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn test_get_task_details_single_terminal_failure(pool: PgPool) {
         let mut conn = pool.acquire().await.unwrap();
         let (warehouse_id, project_id) = setup_warehouse(pool.clone()).await;
@@ -891,7 +891,7 @@ mod tests {
         assert_eq!(result.message, Some("only attempt failed".to_string()));
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn test_get_task_details_with_retry_history(pool: PgPool) {
         let mut conn = pool.acquire().await.unwrap();
         let (warehouse_id, project_id) = setup_warehouse(pool.clone()).await;
@@ -987,7 +987,7 @@ mod tests {
         assert_eq!(attempt1.message, Some("First attempt failed".to_string()));
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn test_get_task_details_active_with_history(pool: PgPool) {
         let mut conn = pool.acquire().await.unwrap();
         let (warehouse_id, project_id) = setup_warehouse(pool.clone()).await;
@@ -1066,7 +1066,7 @@ mod tests {
         assert_eq!(attempt1.message, Some("First attempt failed".to_string()));
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn test_get_task_details_limit_attempts(pool: PgPool) {
         let mut conn = pool.acquire().await.unwrap();
         let (warehouse_id, project_id) = setup_warehouse(pool.clone()).await;
@@ -1138,7 +1138,7 @@ mod tests {
         assert!(matches!(result.task.status, TaskStatus::Success));
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn test_get_task_details_with_parent_task(pool: PgPool) {
         let mut conn = pool.acquire().await.unwrap();
         let (warehouse_id, project_id) = setup_warehouse(pool.clone()).await;
@@ -1208,7 +1208,7 @@ mod tests {
         assert_eq!(result.data, serde_json::json!({"type": "child"}));
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn test_get_task_details_wrong_warehouse(pool: PgPool) {
         let mut conn = pool.acquire().await.unwrap();
         let (warehouse_id, project_id) = setup_warehouse(pool.clone()).await;
@@ -1251,7 +1251,7 @@ mod tests {
         assert!(result.is_none());
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn test_get_task_details_retrieve_project_task(pool: PgPool) {
         let mut conn = pool.acquire().await.unwrap();
 

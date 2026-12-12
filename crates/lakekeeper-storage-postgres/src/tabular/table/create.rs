@@ -10,7 +10,7 @@ use lakekeeper::{
     },
 };
 use lakekeeper_io::Location;
-use sqlx::{Postgres, Transaction};
+use pgdb::{Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::{
@@ -34,7 +34,7 @@ pub(crate) async fn create_table(
         table_metadata,
         metadata_location,
     }: TableCreation<'_>,
-    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    transaction: &mut pgdb::Transaction<'_, pgdb::Postgres>,
 ) -> Result<(TableInfo, Option<StagedTableId>), CreateTableError> {
     let TableIdent { namespace: _, name } = table_ident;
     let location =
@@ -176,7 +176,7 @@ async fn maybe_delete_staged_tabular(
     // metadata_location) is never silently wiped — that would let an Iceberg
     // create succeed over a generic-table name and break cross-type
     // uniqueness.
-    let staged_tabular_id = sqlx::query!(
+    let staged_tabular_id = pgdb::query!(
         r#"DELETE FROM tabular t
            WHERE t.warehouse_id = $3 AND t.namespace_id = $1 AND t.name = $2 AND t.metadata_location IS NULL AND t.typ = 'table'
            RETURNING t.tabular_id
@@ -211,7 +211,7 @@ async fn insert_table(
     table_id: TableId,
 ) -> Result<(), InternalBackendErrors> {
     let next_row_id = next_row_id_as_i64(table_metadata.next_row_id())?;
-    let _ = sqlx::query!(
+    let _ = pgdb::query!(
         r#"
         INSERT INTO "table" (warehouse_id,
                              table_id,

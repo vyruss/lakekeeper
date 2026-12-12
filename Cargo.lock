@@ -3970,6 +3970,7 @@ dependencies = [
  "k8s-openapi",
  "lakekeeper",
  "lakekeeper-audit-macros",
+ "lakekeeper-db",
  "lakekeeper-io",
  "lazy-regex",
  "limes",
@@ -4105,6 +4106,13 @@ dependencies = [
  "rust-embed",
  "serde_json",
  "xxhash-rust",
+]
+
+[[package]]
+name = "lakekeeper-db"
+version = "0.15.3"
+dependencies = [
+ "sqlx",
 ]
 
 [[package]]
@@ -4283,6 +4291,7 @@ dependencies = [
  "iso8601",
  "itertools 0.14.0",
  "lakekeeper",
+ "lakekeeper-db",
  "lakekeeper-io",
  "lakekeeper-storage-postgres",
  "metrics",

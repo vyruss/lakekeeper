@@ -19,7 +19,7 @@ use crate::{
     pagination::{PaginateToken, V1PaginateToken},
 };
 
-#[derive(sqlx::FromRow, Debug)]
+#[derive(pgdb::FromRow, Debug)]
 struct RoleRow {
     pub id: Uuid,
     pub name: String,
@@ -59,7 +59,7 @@ impl From<RoleRow> for Role {
     }
 }
 
-pub(crate) async fn create_roles<'e, 'c: 'e, E: sqlx::Executor<'c, Database = sqlx::Postgres>>(
+pub(crate) async fn create_roles<'e, 'c: 'e, E: pgdb::Executor<'c, Database = pgdb::Postgres>>(
     project_id: &ProjectId,
     roles_to_create: Vec<CatalogCreateRoleRequest<'_>>,
     on_conflict: OnRoleConflict,
@@ -99,7 +99,7 @@ pub(crate) async fn create_roles<'e, 'c: 'e, E: sqlx::Executor<'c, Database = sq
 
     let result = match on_conflict {
         OnRoleConflict::Fail => {
-            sqlx::query_as!(
+            pgdb::query_as!(
                 RoleRow,
                 r#"
                 INSERT INTO role (id, name, description, source_id, provider_id, project_id)
@@ -117,7 +117,7 @@ pub(crate) async fn create_roles<'e, 'c: 'e, E: sqlx::Executor<'c, Database = sq
             .await
         }
         OnRoleConflict::UpdateMetadata => {
-            sqlx::query_as!(
+            pgdb::query_as!(
                 RoleRow,
                 r#"
                 INSERT INTO role (id, name, description, source_id, provider_id, project_id)
@@ -141,7 +141,7 @@ pub(crate) async fn create_roles<'e, 'c: 'e, E: sqlx::Executor<'c, Database = sq
     };
 
     let roles = result.map_err(|e| match &e {
-        sqlx::Error::Database(db_error) => {
+        pgdb::Error::Database(db_error) => {
             if db_error.is_unique_violation() {
                 match db_error.constraint() {
                     Some("unique_role_provider_source_in_project") => {
@@ -162,14 +162,14 @@ pub(crate) async fn create_roles<'e, 'c: 'e, E: sqlx::Executor<'c, Database = sq
     Ok(roles.into_iter().map(Role::from).collect())
 }
 
-pub(crate) async fn update_role<'e, 'c: 'e, E: sqlx::Executor<'c, Database = sqlx::Postgres>>(
+pub(crate) async fn update_role<'e, 'c: 'e, E: pgdb::Executor<'c, Database = pgdb::Postgres>>(
     project_id: &ProjectId,
     role_id: RoleId,
     role_name: &str,
     description: Option<&str>,
     connection: E,
 ) -> Result<Role, UpdateRoleError> {
-    let role = sqlx::query_as!(
+    let role = pgdb::query_as!(
         RoleRow,
         r#"
         UPDATE role
@@ -186,12 +186,12 @@ pub(crate) async fn update_role<'e, 'c: 'e, E: sqlx::Executor<'c, Database = sql
     .await;
 
     match role {
-        Err(sqlx::Error::RowNotFound) => Err(UpdateRoleError::from(RoleIdNotFoundInProject::new(
+        Err(pgdb::Error::RowNotFound) => Err(UpdateRoleError::from(RoleIdNotFoundInProject::new(
             role_id,
             Arc::new(project_id.clone()),
         ))),
         Err(e) => match &e {
-            sqlx::Error::Database(db_error) => {
+            pgdb::Error::Database(db_error) => {
                 if db_error.is_unique_violation() {
                     match db_error.constraint() {
                         Some("unique_role_name_in_project") => {
@@ -212,7 +212,7 @@ pub(crate) async fn update_role<'e, 'c: 'e, E: sqlx::Executor<'c, Database = sql
 pub(crate) async fn update_role_source_system<
     'e,
     'c: 'e,
-    E: sqlx::Executor<'c, Database = sqlx::Postgres>,
+    E: pgdb::Executor<'c, Database = pgdb::Postgres>,
 >(
     project_id: &ProjectId,
     role_id: RoleId,
@@ -225,7 +225,7 @@ pub(crate) async fn update_role_source_system<
     } = request;
 
     // `previous` locks the row, so the ident it reads is the one the UPDATE replaces.
-    let role = sqlx::query!(
+    let role = pgdb::query!(
         r#"
         WITH previous AS (
             SELECT provider_id, source_id FROM role
@@ -267,12 +267,12 @@ pub(crate) async fn update_role_source_system<
     });
 
     match role {
-        Err(sqlx::Error::RowNotFound) => Err(UpdateRoleError::from(RoleIdNotFoundInProject::new(
+        Err(pgdb::Error::RowNotFound) => Err(UpdateRoleError::from(RoleIdNotFoundInProject::new(
             role_id,
             Arc::new(project_id.clone()),
         ))),
         Err(e) => match &e {
-            sqlx::Error::Database(db_error) => {
+            pgdb::Error::Database(db_error) => {
                 if db_error.is_unique_violation() {
                     match db_error.constraint() {
                         Some("unique_role_provider_source_in_project") => {
@@ -290,12 +290,12 @@ pub(crate) async fn update_role_source_system<
     }
 }
 
-pub(crate) async fn search_role<'e, 'c: 'e, E: sqlx::Executor<'c, Database = sqlx::Postgres>>(
+pub(crate) async fn search_role<'e, 'c: 'e, E: pgdb::Executor<'c, Database = pgdb::Postgres>>(
     project_id: &ProjectId,
     search_term: &str,
     connection: E,
 ) -> Result<SearchRoleResponse, SearchRolesError> {
-    let roles = sqlx::query_as!(
+    let roles = pgdb::query_as!(
         RoleRow,
         r#"
         SELECT id, name, description, project_id, provider_id, source_id, created_at, updated_at, version
@@ -323,7 +323,7 @@ pub(crate) async fn search_role<'e, 'c: 'e, E: sqlx::Executor<'c, Database = sql
     Ok(SearchRoleResponse { roles })
 }
 
-pub async fn list_roles<'e, 'c: 'e, E: sqlx::Executor<'c, Database = sqlx::Postgres>>(
+pub async fn list_roles<'e, 'c: 'e, E: pgdb::Executor<'c, Database = pgdb::Postgres>>(
     project_id: Option<&ProjectId>,
     filter: CatalogListRolesByIdFilter<'_>,
     PaginationQuery {
@@ -359,7 +359,7 @@ pub async fn list_roles<'e, 'c: 'e, E: sqlx::Executor<'c, Database = sqlx::Postg
         .map(|ids| ids.iter().map(|i| i.as_str()).collect::<Vec<_>>())
         .unwrap_or_default();
 
-    let roles = sqlx::query_as!(
+    let roles = pgdb::query_as!(
         RoleRow,
         r#"
         SELECT
@@ -424,9 +424,9 @@ pub async fn list_roles<'e, 'c: 'e, E: sqlx::Executor<'c, Database = sqlx::Postg
 pub(crate) async fn lock_role_and_count_grants(
     project_id: &ProjectId,
     role_id: RoleId,
-    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    transaction: &mut pgdb::Transaction<'_, pgdb::Postgres>,
 ) -> Result<u64, DeleteRoleError> {
-    let locked = sqlx::query_scalar!(
+    let locked = pgdb::query_scalar!(
         r#"
         SELECT id FROM "role"
         WHERE id = $1 AND project_id = $2
@@ -458,7 +458,7 @@ pub(crate) async fn lock_role_and_count_grants(
 /// - `CatalogBackendError::Unexpected` on the refuse-to-run case
 ///   (mistaken caller).
 /// - Surfaces the underlying DB error otherwise.
-pub(crate) async fn delete_roles<'e, 'c: 'e, E: sqlx::Executor<'c, Database = sqlx::Postgres>>(
+pub(crate) async fn delete_roles<'e, 'c: 'e, E: pgdb::Executor<'c, Database = pgdb::Postgres>>(
     project_id: Option<&ProjectId>,
     filter: CatalogListRolesByIdFilter<'_>,
     connection: E,
@@ -488,7 +488,7 @@ pub(crate) async fn delete_roles<'e, 'c: 'e, E: sqlx::Executor<'c, Database = sq
         .map(|ids| ids.iter().map(|i| i.as_str()).collect::<Vec<_>>())
         .unwrap_or_default();
 
-    let deleted_ids = sqlx::query_scalar!(
+    let deleted_ids = pgdb::query_scalar!(
         r#"
         DELETE FROM role
         WHERE ($1 OR project_id = $2)
@@ -518,7 +518,7 @@ pub(crate) async fn delete_roles<'e, 'c: 'e, E: sqlx::Executor<'c, Database = sq
 pub(crate) async fn list_roles_by_idents_in_projects<
     'e,
     'c: 'e,
-    E: sqlx::Executor<'c, Database = sqlx::Postgres>,
+    E: pgdb::Executor<'c, Database = pgdb::Postgres>,
 >(
     project_ids: &[&ProjectId],
     idents: &[&RoleIdent],
@@ -532,7 +532,7 @@ pub(crate) async fn list_roles_by_idents_in_projects<
     let providers: Vec<&str> = idents.iter().map(|i| i.provider_id().as_str()).collect();
     let source_ids: Vec<&str> = idents.iter().map(|i| i.source_id().as_str()).collect();
 
-    sqlx::query_as!(
+    pgdb::query_as!(
         RoleRow,
         r#"
         SELECT id, name, description, project_id, provider_id, source_id, created_at, updated_at, version
@@ -563,8 +563,8 @@ mod test {
     use super::*;
     use crate::{CatalogState, PostgresBackend, PostgresTransaction};
 
-    #[sqlx::test]
-    async fn test_create_role(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_create_role(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = ProjectId::new_random();
         let role_id = RoleId::new_random();
@@ -650,8 +650,8 @@ mod test {
         assert!(matches!(err, CreateRoleError::RoleNameAlreadyExists(_)));
     }
 
-    #[sqlx::test]
-    async fn test_rename_role(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_rename_role(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = ProjectId::new_random();
         let role_id = RoleId::new_random();
@@ -712,8 +712,8 @@ mod test {
         assert_eq!(&*updated_role.project_id, &project_id);
     }
 
-    #[sqlx::test]
-    async fn test_rename_role_conflicts(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_rename_role_conflicts(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = ProjectId::new_random();
         let role_id = RoleId::new_random();
@@ -787,8 +787,8 @@ mod test {
         assert!(matches!(err, UpdateRoleError::RoleNameAlreadyExists(_)));
     }
 
-    #[sqlx::test]
-    async fn test_set_role_source_system(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_set_role_source_system(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = ProjectId::new_random();
         let role_id = RoleId::new_random();
@@ -907,8 +907,8 @@ mod test {
         assert!(matches!(err, UpdateRoleError::RoleSourceIdConflict(_)));
     }
 
-    #[sqlx::test]
-    async fn test_list_roles(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_list_roles(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project1_id = ProjectId::new_random();
         let project2_id = ProjectId::new_random();
@@ -1011,8 +1011,8 @@ mod test {
         assert_eq!(roles.roles[0].id, role2_id);
     }
 
-    #[sqlx::test]
-    async fn test_list_roles_across_all_projects(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_list_roles_across_all_projects(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project1_id = ProjectId::new_random();
         let project2_id = ProjectId::new_random();
@@ -1155,8 +1155,8 @@ mod test {
         assert!(!role_ids.contains(&role2_id));
     }
 
-    #[sqlx::test]
-    async fn test_paginate_roles(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_paginate_roles(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project1_id = ProjectId::new_random();
 
@@ -1273,8 +1273,8 @@ mod test {
         assert!(roles.next_page_token.is_none());
     }
 
-    #[sqlx::test]
-    async fn test_delete_role(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_delete_role(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = ProjectId::new_random();
         let role_id = RoleId::new_random();
@@ -1339,8 +1339,8 @@ mod test {
 
         assert_eq!(roles.roles.len(), 0);
     }
-    #[sqlx::test]
-    async fn test_delete_roles_by_id(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_delete_roles_by_id(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = ProjectId::new_random();
 
@@ -1418,8 +1418,8 @@ mod test {
         assert_eq!(roles.roles[0].id, role2_id);
     }
 
-    #[sqlx::test]
-    async fn test_delete_all_roles_in_project(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_delete_all_roles_in_project(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = ProjectId::new_random();
         let role_id_1 = RoleId::new_random();
@@ -1497,8 +1497,8 @@ mod test {
         assert_eq!(roles.roles[0].id, role_id_2);
     }
 
-    #[sqlx::test]
-    async fn test_delete_roles_respects_project_boundary(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_delete_roles_respects_project_boundary(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project1_id = ProjectId::new_random();
         let project2_id = ProjectId::new_random();
@@ -1590,8 +1590,8 @@ mod test {
         assert_eq!(roles.roles[0].name, "Role 2");
     }
 
-    #[sqlx::test]
-    async fn test_list_roles_filter_by_source_ids(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_list_roles_filter_by_source_ids(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = ProjectId::new_random();
 
@@ -1689,8 +1689,8 @@ mod test {
         assert_eq!(roles.roles[0].source_id(), &ext_source_2);
     }
 
-    #[sqlx::test]
-    async fn test_list_roles_filter_by_role_ids_and_source_filters(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_list_roles_filter_by_role_ids_and_source_filters(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = ProjectId::new_random();
         let role1_id = RoleId::new_random();
@@ -1800,8 +1800,8 @@ mod test {
         assert_eq!(roles.roles[0].id, role2_id);
     }
 
-    #[sqlx::test]
-    async fn test_search_role(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_search_role(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = ProjectId::new_random();
 
@@ -1854,8 +1854,8 @@ mod test {
         assert_eq!(customer_hits[0].name, role_name);
     }
 
-    #[sqlx::test]
-    async fn test_batch_create_roles_with_mixed_optional_fields(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_batch_create_roles_with_mixed_optional_fields(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = ProjectId::new_random();
 
@@ -1943,8 +1943,8 @@ mod test {
         assert_eq!(roles[3].source_id().as_str(), role4_id.to_string());
     }
 
-    #[sqlx::test]
-    async fn test_batch_create_roles_all_none_fields(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_batch_create_roles_all_none_fields(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = ProjectId::new_random();
 
@@ -2006,8 +2006,8 @@ mod test {
         }
     }
 
-    #[sqlx::test]
-    async fn test_batch_create_roles_conflict_in_batch(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_batch_create_roles_conflict_in_batch(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = ProjectId::new_random();
 
@@ -2055,8 +2055,8 @@ mod test {
         assert!(matches!(err, CreateRoleError::RoleNameAlreadyExists(_)));
     }
 
-    #[sqlx::test]
-    async fn test_batch_create_roles_duplicate_source_id_in_batch(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_batch_create_roles_duplicate_source_id_in_batch(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = ProjectId::new_random();
 
@@ -2099,8 +2099,8 @@ mod test {
         assert!(matches!(err, CreateRoleError::RoleSourceIdConflict(_)));
     }
 
-    #[sqlx::test]
-    async fn test_batch_create_single_role(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_batch_create_single_role(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = ProjectId::new_random();
 
@@ -2147,8 +2147,8 @@ mod test {
     /// dropped [`lakekeeper::service::SystemRoleSpec`]. Verifies that the
     /// trait method's filter shape lands the right rows everywhere and
     /// leaves siblings alone.
-    #[sqlx::test]
-    async fn test_delete_roles_cross_project_by_provider_and_source(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_delete_roles_cross_project_by_provider_and_source(pool: pgdb::PgPool) {
         use lakekeeper::service::SYSTEM_ROLE_PROVIDER_ID;
 
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
@@ -2261,8 +2261,8 @@ mod test {
     /// corrupted cross-replica ident→id mapping, which cannot be produced through
     /// public ops or the public `ROLE_CACHE` — it would need seeding the private
     /// role ident index — so it is not covered here.
-    #[sqlx::test]
-    async fn get_role_by_ident_reloads_on_stale_by_id_cache(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn get_role_by_ident_reloads_on_stale_by_id_cache(pool: pgdb::PgPool) {
         use std::sync::Arc;
 
         use lakekeeper::service::{CatalogRoleOps, role_cache::ROLE_CACHE};
@@ -2335,8 +2335,8 @@ mod test {
 
     /// Exact pairs across projects: a role matches only when both its provider and its
     /// source id are one requested pair, and only in a requested project.
-    #[sqlx::test]
-    async fn roles_by_idents_in_projects_match_exact_pairs(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn roles_by_idents_in_projects_match_exact_pairs(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let first = ProjectId::new_random();
         let second = ProjectId::new_random();

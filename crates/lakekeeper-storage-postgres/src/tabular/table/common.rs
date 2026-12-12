@@ -10,7 +10,7 @@ use lakekeeper::{
         CatalogBackendError, ConversionError, InternalBackendErrors, SerializationError, TableId,
     },
 };
-use sqlx::{PgConnection, Postgres, Transaction};
+use pgdb::{PgConnection, Postgres, Transaction};
 
 use crate::{
     dbutils::DBErrorHandler,
@@ -29,7 +29,7 @@ pub(super) async fn remove_schemas(
 
     // Delete schema_field rows explicitly (before the anchor) so the AFTER DELETE statement
     // trigger fires with a populated transition table and reaps orphaned tabular_field rows.
-    let _ = sqlx::query!(
+    let _ = pgdb::query!(
         r#"DELETE FROM schema_field
            WHERE warehouse_id = $1 AND tabular_id = $2 AND schema_id = ANY($3::INT[])"#,
         *warehouse_id,
@@ -43,7 +43,7 @@ pub(super) async fn remove_schemas(
             .append_detail("Failed to remove schema fields")
     })?;
 
-    let _ = sqlx::query!(
+    let _ = pgdb::query!(
         r#"DELETE FROM table_schema
            WHERE warehouse_id = $1 AND table_id = $2 AND schema_id = ANY($3::INT[])"#,
         *warehouse_id,
@@ -77,7 +77,7 @@ pub(super) async fn insert_schemas(
 
     // Anchor rows only — content lives in `schema_field` (written below); the legacy `schema` JSONB
     // column is left NULL.
-    let _ = sqlx::query!(
+    let _ = pgdb::query!(
         r#"INSERT INTO table_schema(schema_id, table_id, warehouse_id)
            SELECT *, $3 FROM UNNEST($1::INT[], $2::UUID[])"#,
         &ids,
@@ -117,7 +117,7 @@ pub(super) async fn set_current_schema(
     warehouse_id: WarehouseId,
     table_id: TableId,
 ) -> Result<(), CatalogBackendError> {
-    let _ = sqlx::query!(
+    let _ = pgdb::query!(
         r#"INSERT INTO table_current_schema (warehouse_id, table_id, schema_id) VALUES ($1, $2, $3)
            ON CONFLICT (warehouse_id, table_id) DO UPDATE SET schema_id = EXCLUDED.schema_id
         "#,
@@ -144,7 +144,7 @@ pub(super) async fn remove_partition_specs(
         return Ok(());
     }
 
-    let _ = sqlx::query!(
+    let _ = pgdb::query!(
         r#"DELETE FROM table_partition_spec
            WHERE warehouse_id = $1 AND table_id = $2 AND partition_spec_id = ANY($3::INT[])"#,
         *warehouse_id,
@@ -182,7 +182,7 @@ pub(crate) async fn insert_partition_specs(
         );
     }
 
-    let _ = sqlx::query!(
+    let _ = pgdb::query!(
         r#"INSERT INTO table_partition_spec(partition_spec_id, table_id, warehouse_id, partition_spec)
                SELECT sid, $2, $3, s FROM UNNEST($1::INT[], $4::JSONB[]) u(sid, s)"#,
         &spec_ids,
@@ -206,7 +206,7 @@ pub(crate) async fn set_default_partition_spec(
     table_id: TableId,
     default_spec_id: i32,
 ) -> Result<(), CatalogBackendError> {
-    let _ = sqlx::query!(
+    let _ = pgdb::query!(
         r#"INSERT INTO table_default_partition_spec(partition_spec_id, table_id, warehouse_id)
            VALUES ($1, $2, $3)
            ON CONFLICT (warehouse_id, table_id)
@@ -233,7 +233,7 @@ pub(crate) async fn remove_sort_orders(
     if order_ids.is_empty() {
         return Ok(());
     }
-    let _ = sqlx::query!(
+    let _ = pgdb::query!(
         r#"DELETE FROM table_sort_order
            WHERE warehouse_id = $1 AND table_id = $2 AND sort_order_id = ANY($3::BIGINT[])"#,
         *warehouse_id,
@@ -271,7 +271,7 @@ pub(crate) async fn insert_sort_orders(
         );
     }
 
-    let _ = sqlx::query!(
+    let _ = pgdb::query!(
         r#"INSERT INTO table_sort_order(sort_order_id, table_id, warehouse_id, sort_order)
            SELECT sid, $2, $3, s FROM UNNEST($1::BIGINT[], $4::JSONB[]) u(sid, s)"#,
         &sort_order_ids,
@@ -295,7 +295,7 @@ pub(crate) async fn set_default_sort_order(
     warehouse_id: WarehouseId,
     table_id: TableId,
 ) -> Result<(), CatalogBackendError> {
-    let _ = sqlx::query!(
+    let _ = pgdb::query!(
         r#"INSERT INTO table_default_sort_order(warehouse_id, table_id, sort_order_id)
            VALUES ($1, $2, $3)
            ON CONFLICT (warehouse_id, table_id)
@@ -322,7 +322,7 @@ pub(crate) async fn remove_snapshot_log_entries(
     let i: i64 = n_entries
         .try_into()
         .map_err(|e| ConversionError::new("Too many snapshot log entries to expire.", e))?;
-    let exec = sqlx::query!(
+    let exec = pgdb::query!(
         r#"DELETE FROM table_snapshot_log WHERE warehouse_id = $1 AND table_id = $2
            AND sequence_number
            IN (SELECT sequence_number FROM table_snapshot_log
@@ -365,7 +365,7 @@ pub(crate) async fn insert_snapshot_log(
         .len()
         .try_into()
         .map_err(|e| ConversionError::new("Too many snapshot log entries.", e))?;
-    let _ = sqlx::query!(
+    let _ = pgdb::query!(
         r#"INSERT INTO table_snapshot_log(warehouse_id, table_id, snapshot_id, timestamp)
            SELECT $2, $3, sid, ts FROM UNNEST($1::BIGINT[], $4::BIGINT[], $5::BIGINT[]) u(sid, ts, seq) ORDER BY seq ASC"#,
         &snap,
@@ -392,7 +392,7 @@ pub(super) async fn expire_metadata_log_entries(
     let i: i64 = n_entries
         .try_into()
         .map_err(|e| ConversionError::new("Too many metadata log entries to expire.", e))?;
-    let exec = sqlx::query!(
+    let exec = pgdb::query!(
         r#"DELETE FROM table_metadata_log WHERE warehouse_id = $1 AND table_id = $2
            AND sequence_number
            IN (SELECT sequence_number FROM table_metadata_log
@@ -442,7 +442,7 @@ pub(super) async fn insert_metadata_log(
         metadata_files.push(metadata_file);
     }
 
-    let _ = sqlx::query!(
+    let _ = pgdb::query!(
         r#"INSERT INTO table_metadata_log(warehouse_id, table_id, timestamp, metadata_file)
            SELECT $1, $2, ts, mf FROM UNNEST($3::BIGINT[], $4::TEXT[], $5::BIGINT[]) u (ts, mf, seq) ORDER BY seq ASC"#,
         *warehouse_id,
@@ -479,7 +479,7 @@ pub(super) async fn insert_snapshot_refs(
         );
     }
 
-    let _ = sqlx::query!(
+    let _ = pgdb::query!(
         r#"
         WITH deleted AS (
             DELETE FROM table_refs
@@ -519,7 +519,7 @@ pub(super) async fn remove_snapshots(
     snapshot_ids: Vec<i64>,
     transaction: &mut Transaction<'_, Postgres>,
 ) -> Result<(), CatalogBackendError> {
-    let _ = sqlx::query!(
+    let _ = pgdb::query!(
         r#"DELETE FROM table_snapshot
            WHERE warehouse_id = $1 AND table_id = $2 AND snapshot_id = ANY($3::BIGINT[])"#,
         *warehouse_id,
@@ -579,7 +579,7 @@ pub(super) async fn insert_snapshots(
         );
         key_ids.push(snap.encryption_key_id());
     }
-    let _ = sqlx::query!(
+    let _ = pgdb::query!(
         r#"INSERT INTO table_snapshot(warehouse_id,
                                       table_id,
                                       snapshot_id,
@@ -645,7 +645,7 @@ pub(crate) async fn set_table_properties(
     // only touches keys exclusive to the old set and the INSERT…ON CONFLICT
     // only touches keys in the new set. Runs unconditionally so removing the
     // last property on a table also wipes the row.
-    sqlx::query!(
+    pgdb::query!(
         r#"
         WITH new_props AS (
             SELECT k, v FROM UNNEST($3::text[], $4::text[]) AS u(k, v)
@@ -696,7 +696,7 @@ pub(super) async fn insert_partition_statistics(
         file_size_in_bytes.push(stat.file_size_in_bytes);
     }
 
-    let _ = sqlx::query!(
+    let _ = pgdb::query!(
         r#"INSERT INTO partition_statistics(table_id, warehouse_id, snapshot_id, statistics_path, file_size_in_bytes)
            SELECT $2, $3, u.* FROM UNNEST($1::BIGINT[], $4::TEXT[], $5::BIGINT[]) u
            ON CONFLICT (warehouse_id, table_id, snapshot_id) DO UPDATE SET
@@ -724,7 +724,7 @@ pub(super) async fn remove_partition_statistics(
     snapshot_ids: Vec<i64>,
     transaction: &mut Transaction<'_, Postgres>,
 ) -> Result<(), CatalogBackendError> {
-    let _ = sqlx::query!(
+    let _ = pgdb::query!(
         r#"DELETE FROM partition_statistics
            WHERE warehouse_id = $1 AND table_id = $2 AND snapshot_id = ANY($3::BIGINT[])"#,
         *warehouse_id,
@@ -771,7 +771,7 @@ pub(super) async fn insert_table_statistics(
         );
     }
 
-    let _ = sqlx::query!(
+    let _ = pgdb::query!(
         r#"INSERT INTO table_statistics(table_id, warehouse_id, snapshot_id, statistics_path, file_size_in_bytes, file_footer_size_in_bytes, key_metadata, blob_metadata)
            SELECT $2, $3, u.* FROM UNNEST($1::BIGINT[], $4::TEXT[], $5::BIGINT[], $6::BIGINT[], $7::TEXT[], $8::JSONB[]) u
            ON CONFLICT (warehouse_id, table_id, snapshot_id) DO UPDATE SET
@@ -805,7 +805,7 @@ pub(super) async fn remove_table_statistics(
     statistics_ids: Vec<i64>,
     transaction: &mut Transaction<'_, Postgres>,
 ) -> Result<(), CatalogBackendError> {
-    let _ = sqlx::query!(
+    let _ = pgdb::query!(
         r#"DELETE FROM table_statistics
            WHERE warehouse_id = $1 AND table_id = $2 AND snapshot_id = ANY($3::BIGINT[])"#,
         *warehouse_id,
@@ -847,7 +847,7 @@ pub(crate) async fn insert_table_encryption_keys(
         );
     }
 
-    let _ = sqlx::query!(
+    let _ = pgdb::query!(
         r#"INSERT INTO table_encryption_keys(warehouse_id, table_id, key_id, encrypted_key_metadata, encrypted_by_id, properties)
            SELECT $1, $2, u.* FROM UNNEST($3::TEXT[], $4::BYTEA[], $5::TEXT[], $6::JSONB[]) u"#,
         *warehouse_id,
@@ -873,7 +873,7 @@ pub(crate) async fn remove_table_encryption_keys(
     encryption_key_ids: &[String],
     transaction: &mut Transaction<'_, Postgres>,
 ) -> Result<(), CatalogBackendError> {
-    let _ = sqlx::query!(
+    let _ = pgdb::query!(
         r#"DELETE FROM table_encryption_keys
            WHERE warehouse_id = $1 AND table_id = $2 AND key_id = ANY($3::TEXT[])"#,
         *warehouse_id,
@@ -952,7 +952,7 @@ impl SchemaFieldBatch {
     /// satisfied, then schema_field) and clear all arrays so the batch can be reused. No-op when empty.
     pub(crate) async fn flush(
         &mut self,
-        transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        transaction: &mut pgdb::Transaction<'_, pgdb::Postgres>,
     ) -> Result<(), lakekeeper::service::CatalogBackendError> {
         if self.is_empty() {
             return Ok(());
@@ -982,7 +982,7 @@ impl SchemaFieldBatch {
         // exist before the child insert. Reuse the same warehouse/tabular/field arrays. ON CONFLICT
         // DO NOTHING absorbs both intra-statement duplicate triples (a field_id repeats across schema
         // versions) and rows already present, so no Rust-side dedup is needed.
-        sqlx::query!(
+        pgdb::query!(
             r#"INSERT INTO tabular_field (warehouse_id, tabular_id, field_id)
             SELECT u.warehouse_id, u.tabular_id, u.field_id
             FROM UNNEST($1::uuid[], $2::uuid[], $3::int[]) AS u(warehouse_id, tabular_id, field_id)
@@ -998,7 +998,7 @@ impl SchemaFieldBatch {
                 .append_detail("Failed to write column identity")
         })?;
 
-        sqlx::query!(
+        pgdb::query!(
             r#"INSERT INTO schema_field
                 (warehouse_id, tabular_id, schema_id, field_id, parent_field_id, ordinal, name,
                  required, doc, type_kind, type_params, initial_default, write_default, is_identifier)
@@ -1075,9 +1075,9 @@ mod tests {
             .unwrap()
     }
 
-    async fn count(pool: &sqlx::PgPool, table: &str, wh: WarehouseId, table_id: TableId) -> i64 {
+    async fn count(pool: &pgdb::PgPool, table: &str, wh: WarehouseId, table_id: TableId) -> i64 {
         let q = format!("SELECT count(*) FROM {table} WHERE warehouse_id=$1 AND tabular_id=$2");
-        sqlx::query_scalar(sqlx::AssertSqlSafe(q))
+        pgdb::query_scalar(pgdb::AssertSqlSafe(q))
             .bind(*wh)
             .bind(*table_id)
             .fetch_one(pool)
@@ -1085,8 +1085,8 @@ mod tests {
             .unwrap()
     }
 
-    #[sqlx::test(migrations = "./migrations")]
-    async fn create_writes_schema_field_and_tabular_field(pool: sqlx::PgPool) {
+    #[pgdb::test(migrations = "./migrations")]
+    async fn create_writes_schema_field_and_tabular_field(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (_, wh) = initialize_warehouse(state.clone(), None, None, None, true).await;
         // create_table -> insert_schemas writes schema_field + tabular_field for the current schema
@@ -1098,7 +1098,7 @@ mod tests {
         assert_eq!(count(&pool, "tabular_field", wh, table_id).await, 2);
 
         // is_identifier flags match the persisted schema's identifier_field_ids.
-        let ids: Vec<i32> = sqlx::query_scalar(
+        let ids: Vec<i32> = pgdb::query_scalar(
             "SELECT field_id FROM schema_field WHERE warehouse_id=$1 AND tabular_id=$2 AND is_identifier ORDER BY field_id",
         )
         .bind(*wh)

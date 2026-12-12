@@ -72,7 +72,7 @@ impl PostgresBackend {
         // `operation` is compared as text: after a rolling downgrade this replica
         // can read a name written by a newer one, and a mismatch is the right
         // answer for any endpoint this binary serves.
-        let record = sqlx::query!(
+        let record = pgdb::query!(
             r#"
             SELECT http_status, operation
             FROM idempotency_record
@@ -83,7 +83,7 @@ impl PostgresBackend {
         )
         .fetch_optional(&state.write_pool())
         .await
-        .map_err(|e: sqlx::Error| {
+        .map_err(|e: pgdb::Error| {
             e.into_error_model("Error checking idempotency key".to_string())
         })?;
 
@@ -117,7 +117,7 @@ impl PostgresBackend {
                 };
 
                 let cutoff = chrono::Utc::now() - max_age;
-                match sqlx::query!(
+                match pgdb::query!(
                     r#"
                     DELETE FROM ONLY idempotency_record
                     WHERE ctid IN (
@@ -189,9 +189,9 @@ impl PostgresBackend {
     pub(crate) async fn try_insert_idempotency_key_impl(
         warehouse_id: WarehouseId,
         info: &lakekeeper::service::idempotency::IdempotencyInfo,
-        transaction: &mut sqlx::Transaction<'static, sqlx::Postgres>,
+        transaction: &mut pgdb::Transaction<'static, pgdb::Postgres>,
     ) -> Result<bool> {
-        let result = sqlx::query_scalar!(
+        let result = pgdb::query_scalar!(
             r#"
             INSERT INTO idempotency_record (idempotency_key, warehouse_id, operation, http_status)
             VALUES ($1, $2, $3, $4)
@@ -206,7 +206,7 @@ impl PostgresBackend {
         )
         .fetch_optional(&mut **transaction)
         .await
-        .map_err(|e: sqlx::Error| {
+        .map_err(|e: pgdb::Error| {
             e.into_error_model("Error inserting idempotency key".to_string())
         })?;
 
@@ -253,11 +253,11 @@ mod tests {
     /// Servers of the previous release cache a query whose result type includes the collation
     /// of `operation`, so it keeps the default collation. `information_schema` reports NULL for
     /// the default collation.
-    #[sqlx::test(migrations = false)]
-    async fn the_operation_column_keeps_the_default_collation(pool: sqlx::PgPool) {
+    #[pgdb::test(migrations = false)]
+    async fn the_operation_column_keeps_the_default_collation(pool: pgdb::PgPool) {
         crate::migrations::migrate_core_only(&pool).await.unwrap();
 
-        let collations: Vec<(String, String, Option<String>)> = sqlx::query_as(
+        let collations: Vec<(String, String, Option<String>)> = pgdb::query_as(
             "SELECT table_name::text, column_name::text, collation_name::text
              FROM information_schema.columns
              WHERE table_schema = current_schema()

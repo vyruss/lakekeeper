@@ -1,6 +1,6 @@
 use futures::{FutureExt, future::BoxFuture};
 use iceberg_ext::catalog::rest::ErrorModel;
-use sqlx::Postgres;
+use pgdb::Postgres;
 
 use crate::migrations::MigrationHook;
 
@@ -9,7 +9,7 @@ pub(super) struct SplitTableMetadataHook;
 impl MigrationHook for SplitTableMetadataHook {
     fn apply<'c>(
         &self,
-        trx: &'c mut sqlx::Transaction<'_, Postgres>,
+        trx: &'c mut pgdb::Transaction<'_, Postgres>,
     ) -> BoxFuture<'c, anyhow::Result<()>> {
         split_table_metadata(trx).boxed()
     }
@@ -27,9 +27,9 @@ impl MigrationHook for SplitTableMetadataHook {
 }
 
 async fn split_table_metadata(
-    transaction: &mut sqlx::Transaction<'_, Postgres>,
+    transaction: &mut pgdb::Transaction<'_, Postgres>,
 ) -> anyhow::Result<()> {
-    let num_projects: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM project")
+    let num_projects: i64 = pgdb::query_scalar("SELECT COUNT(*) FROM project")
         .fetch_one(&mut **transaction)
         .await
         .map_err(|e| {

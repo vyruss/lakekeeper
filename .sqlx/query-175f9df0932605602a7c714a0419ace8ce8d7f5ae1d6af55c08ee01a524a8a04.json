@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT warehouse_id, view_id, schema_id,\n                      schema as \"schema!: sqlx::types::Json<serde_json::Value>\"\n               FROM view_schema\n               WHERE schema IS NOT NULL\n                 AND (warehouse_id, view_id, schema_id) > ($1, $2, $3)\n               ORDER BY warehouse_id, view_id, schema_id\n               LIMIT $4",
+  "query": "SELECT warehouse_id, view_id, schema_id,\n                      schema as \"schema!: pgdb::types::Json<serde_json::Value>\"\n               FROM view_schema\n               WHERE schema IS NOT NULL\n                 AND (warehouse_id, view_id, schema_id) > ($1, $2, $3)\n               ORDER BY warehouse_id, view_id, schema_id\n               LIMIT $4",
   "describe": {
     "columns": [
       {
@@ -38,7 +38,7 @@
       },
       {
         "ordinal": 3,
-        "name": "schema!: sqlx::types::Json<serde_json::Value>",
+        "name": "schema!: pgdb::types::Json<serde_json::Value>",
         "type_info": "Jsonb",
         "origin": {
           "Table": {
@@ -63,5 +63,5 @@
       false
     ]
   },
-  "hash": "98d42d3d138e4a5ead2f8ffd147c882e0d768c5e56d8c8ccd2651a766178ac21"
+  "hash": "175f9df0932605602a7c714a0419ace8ce8d7f5ae1d6af55c08ee01a524a8a04"
 }

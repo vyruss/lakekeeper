@@ -15,7 +15,7 @@ use lakekeeper::{
         },
     },
 };
-use sqlx::PgConnection;
+use pgdb::PgConnection;
 use uuid::Uuid;
 
 use super::{MAX_WRITE_ATTEMPTS, RetriesExhaustedError, TaskEntityTypeDB, lookup_active_task};
@@ -90,7 +90,7 @@ pub(crate) async fn upsert_task_schedule(
     let interval_seconds = interval.num_seconds();
     let warehouse_id = warehouse_id.map(Uuid::from);
     for _ in 0..MAX_WRITE_ATTEMPTS {
-        let stored = sqlx::query!(
+        let stored = pgdb::query!(
             r#"
             SELECT
                 schedule_id,
@@ -117,7 +117,7 @@ pub(crate) async fn upsert_task_schedule(
             None => {
                 // Takes the locks of the insert's foreign key checks, in their order, so a scope
                 // deleted meanwhile returns an error and leaves the transaction usable.
-                let scope = sqlx::query!(
+                let scope = pgdb::query!(
                     r#"
                     SELECT
                         now() AS "now!",
@@ -191,7 +191,7 @@ pub(crate) async fn upsert_task_schedule(
         };
 
         if let Some(stored) = stored {
-            let row = sqlx::query_as!(
+            let row = pgdb::query_as!(
                 TaskScheduleRow,
                 r#"
                 UPDATE task_schedule
@@ -231,7 +231,7 @@ pub(crate) async fn upsert_task_schedule(
             return Ok(row.into());
         }
 
-        let row = sqlx::query_as!(
+        let row = pgdb::query_as!(
             TaskScheduleRow,
             r#"
             INSERT INTO task_schedule (
@@ -297,7 +297,7 @@ pub(crate) async fn list_task_schedules(
     conn: &mut PgConnection,
     filter: &TaskScheduleFilter,
 ) -> Result<Vec<TaskSchedule>, TaskScheduleStoreError> {
-    let rows = sqlx::query_as!(
+    let rows = pgdb::query_as!(
         TaskScheduleRow,
         r#"
         SELECT
@@ -339,7 +339,7 @@ pub(crate) async fn delete_task_schedule(
     conn: &mut PgConnection,
     schedule_id: TaskScheduleId,
 ) -> Result<bool, TaskScheduleStoreError> {
-    let deleted = sqlx::query!(
+    let deleted = pgdb::query!(
         "DELETE FROM task_schedule WHERE schedule_id = $1",
         *schedule_id
     )
@@ -356,7 +356,7 @@ pub(crate) async fn list_project_task_schedule_states(
 ) -> Result<Vec<ProjectTaskScheduleState>, TaskScheduleStoreError> {
     // Locked before the configs are read: a config change locks the schedule to apply itself, so
     // it either commits before the read below or waits for this transaction.
-    sqlx::query!(
+    pgdb::query!(
         r#"
         SELECT schedule_id FROM task_schedule
         WHERE queue_name = $1 AND schedule_key = $2 AND warehouse_id IS NULL
@@ -369,7 +369,7 @@ pub(crate) async fn list_project_task_schedule_states(
     .fetch_all(&mut *conn)
     .await
     .map_err(DBErrorHandler::into_catalog_backend_error)?;
-    let rows = sqlx::query!(
+    let rows = pgdb::query!(
         r#"
         SELECT
             p.project_id,
@@ -402,7 +402,7 @@ pub(crate) async fn delete_warehouse_task_schedules(
     conn: &mut PgConnection,
     warehouse_id: WarehouseId,
 ) -> Result<(), TaskScheduleStoreError> {
-    sqlx::query!(
+    pgdb::query!(
         "DELETE FROM task_schedule WHERE warehouse_id = $1",
         *warehouse_id
     )
@@ -417,7 +417,7 @@ pub(crate) async fn trigger_task_schedule(
     schedule_id: TaskScheduleId,
 ) -> Result<EnqueueOutcome, TriggerTaskScheduleError> {
     for _ in 0..MAX_WRITE_ATTEMPTS {
-        let row = sqlx::query!(
+        let row = pgdb::query!(
             r#"
             WITH schedule AS (
                 SELECT schedule_id, project_id, warehouse_id, queue_name, payload
@@ -504,7 +504,7 @@ pub(crate) async fn materialize_due_task_schedules(
 ) -> Result<Vec<MaterializedTick>, TaskScheduleStoreError> {
     // A schedule whose previous instance is active is not claimed, so it stays due. Claimed rows
     // stay locked until the transaction ends.
-    let due = sqlx::query!(
+    let due = pgdb::query!(
         r#"
         SELECT s.schedule_id, s.anchor, s.interval_seconds, s.next_run_at, now() AS "now!"
         FROM task_schedule s
@@ -552,7 +552,7 @@ pub(crate) async fn materialize_due_task_schedules(
         missed_runs.push(due_tick.missed_runs);
     }
 
-    let rows = sqlx::query!(
+    let rows = pgdb::query!(
         r#"
         WITH due AS (
             SELECT *
@@ -640,7 +640,7 @@ mod tests {
             },
         },
     };
-    use sqlx::PgPool;
+    use pgdb::PgPool;
     use uuid::Uuid;
 
     use super::*;
@@ -658,7 +658,7 @@ mod tests {
 
     /// Start from no schedules: project creation in the test setup adds a cleanup schedule.
     async fn clear_schedules(pool: &PgPool) {
-        sqlx::query("DELETE FROM task_schedule")
+        pgdb::query("DELETE FROM task_schedule")
             .execute(pool)
             .await
             .unwrap();
@@ -666,7 +666,7 @@ mod tests {
 
     /// Moves every schedule one step closer to its ticks, as if `seconds` passed.
     async fn advance(pool: &PgPool, seconds: i64) {
-        sqlx::query(
+        pgdb::query(
             "UPDATE task_schedule SET anchor = anchor - make_interval(secs => $1), \
              next_run_at = next_run_at - make_interval(secs => $1)",
         )
@@ -734,7 +734,7 @@ mod tests {
     }
 
     async fn active_task_ids(pool: &PgPool, schedule_id: TaskScheduleId) -> Vec<TaskId> {
-        sqlx::query_scalar::<_, Uuid>("SELECT task_id FROM task WHERE entity_id = $1")
+        pgdb::query_scalar::<_, Uuid>("SELECT task_id FROM task WHERE entity_id = $1")
             .bind(*schedule_id)
             .fetch_all(pool)
             .await
@@ -771,7 +771,7 @@ mod tests {
         done
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn test_schedule_tasks_are_warehouse_scoped_and_name_their_schedule(pool: PgPool) {
         let (warehouse_id, project_id) = setup_warehouse(pool.clone()).await;
         clear_schedules(&pool).await;
@@ -830,7 +830,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn test_two_schedules_on_one_queue_in_one_warehouse_run_at_their_own_intervals(
         pool: PgPool,
     ) {
@@ -909,7 +909,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn test_interval_below_one_minute_is_refused(pool: PgPool) {
         let (warehouse_id, project_id) = setup_warehouse(pool.clone()).await;
         let mut t = PostgresTransaction::begin_write(crate::CatalogState::from_pools(
@@ -947,7 +947,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn test_key_outside_1_to_512_characters_is_refused(pool: PgPool) {
         let (warehouse_id, project_id) = setup_warehouse(pool.clone()).await;
         let mut t = PostgresTransaction::begin_write(crate::CatalogState::from_pools(
@@ -987,10 +987,10 @@ mod tests {
         assert_eq!(schedule.schedule_key.chars().count(), 512);
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn test_new_schedule_without_its_project_or_warehouse_is_scope_not_found(pool: PgPool) {
         let (warehouse_id, project_id) = setup_warehouse(pool.clone()).await;
-        sqlx::query("INSERT INTO project (project_id, project_name) VALUES ('other', 'other')")
+        pgdb::query("INSERT INTO project (project_id, project_name) VALUES ('other', 'other')")
             .execute(&pool)
             .await
             .unwrap();
@@ -1038,7 +1038,7 @@ mod tests {
         assert_eq!(get(&pool, &created).await, created);
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn test_materializer_skips_schedules_another_one_holds(pool: PgPool) {
         let (warehouse_id, project_id) = setup_warehouse(pool.clone()).await;
         clear_schedules(&pool).await;
@@ -1081,7 +1081,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn test_concurrent_materializers_create_one_task_per_tick(pool: PgPool) {
         let (warehouse_id, project_id) = setup_warehouse(pool.clone()).await;
         clear_schedules(&pool).await;
@@ -1132,7 +1132,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn test_concurrent_first_upserts_create_one_schedule(pool: PgPool) {
         let (warehouse_id, project_id) = setup_warehouse(pool.clone()).await;
         let q = queue();
@@ -1161,7 +1161,7 @@ mod tests {
         });
         tokio::time::timeout(std::time::Duration::from_secs(10), async {
             loop {
-                let waiting: i64 = sqlx::query_scalar(
+                let waiting: i64 = pgdb::query_scalar(
                     "SELECT count(*) FROM pg_stat_activity \
                      WHERE datname = current_database() AND wait_event_type = 'Lock'",
                 )
@@ -1191,21 +1191,21 @@ mod tests {
         assert_eq!(get(&pool, &created).await, updated);
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn test_rows_load_with_an_empty_search_path(pool: PgPool) {
         // `pg_restore` loads rows with an empty search path, so the id check must not depend on
         // the caller's.
         let (warehouse_id, project_id) = setup_warehouse(pool.clone()).await;
-        let schema: String = sqlx::query_scalar("SELECT current_schema()")
+        let schema: String = pgdb::query_scalar("SELECT current_schema()")
             .fetch_one(&pool)
             .await
             .unwrap();
         let mut t = pool.begin().await.unwrap();
-        sqlx::query("SET LOCAL search_path = ''")
+        pgdb::query("SET LOCAL search_path = ''")
             .execute(&mut *t)
             .await
             .unwrap();
-        let id: Uuid = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        let id: Uuid = pgdb::query_scalar(pgdb::AssertSqlSafe(format!(
             r#"INSERT INTO "{schema}".task_schedule (schedule_id, project_id, warehouse_id,
              queue_name, schedule_key, interval_seconds, anchor, payload, next_run_at)
              VALUES ("{schema}".task_schedule_id($1, $2, 'q', 'k'), $1, $2, 'q', 'k', 60, now(),
@@ -1217,7 +1217,7 @@ mod tests {
         .await
         .unwrap();
         t.commit().await.unwrap();
-        let expected: Uuid = sqlx::query_scalar("SELECT task_schedule_id($1, $2, 'q', 'k')")
+        let expected: Uuid = pgdb::query_scalar("SELECT task_schedule_id($1, $2, 'q', 'k')")
             .bind(project_id.as_str())
             .bind(*warehouse_id)
             .fetch_one(&pool)
@@ -1226,10 +1226,10 @@ mod tests {
         assert_eq!(id, expected);
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn test_interval_check_refuses_rows_over_100_years(pool: PgPool) {
         let (warehouse_id, project_id) = setup_warehouse(pool.clone()).await;
-        let err = sqlx::query(
+        let err = pgdb::query(
             "INSERT INTO task_schedule (schedule_id, project_id, warehouse_id, queue_name, \
              schedule_key, interval_seconds, anchor, payload, next_run_at) \
              VALUES (task_schedule_id($1, $2, 'q', 'k'), $1, $2, 'q', 'k', 3153600001, now(), \
@@ -1245,10 +1245,10 @@ mod tests {
         assert_eq!(db_err.constraint(), Some("task_schedule_interval_check"));
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn test_id_check_refuses_an_id_not_derived_from_the_scope(pool: PgPool) {
         let (warehouse_id, project_id) = setup_warehouse(pool.clone()).await;
-        let err = sqlx::query(
+        let err = pgdb::query(
             "INSERT INTO task_schedule (schedule_id, project_id, warehouse_id, queue_name, \
              schedule_key, interval_seconds, anchor, payload, next_run_at) \
              VALUES ($1, $2, $3, 'q', 'k', 60, now(), '{}', now())",
@@ -1264,14 +1264,14 @@ mod tests {
         assert_eq!(db_err.constraint(), Some("task_schedule_id_check"));
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn test_warehouse_schedule_must_belong_to_its_warehouses_project(pool: PgPool) {
         let (warehouse_id, _) = setup_warehouse(pool.clone()).await;
-        sqlx::query("INSERT INTO project (project_id, project_name) VALUES ('other', 'other')")
+        pgdb::query("INSERT INTO project (project_id, project_name) VALUES ('other', 'other')")
             .execute(&pool)
             .await
             .unwrap();
-        let err = sqlx::query(
+        let err = pgdb::query(
             "INSERT INTO task_schedule (schedule_id, project_id, warehouse_id, queue_name, \
              schedule_key, interval_seconds, anchor, payload, next_run_at) \
              VALUES (task_schedule_id('other', $1, 'q', 'k'), 'other', $1, 'q', 'k', 60, now(), \
@@ -1286,7 +1286,7 @@ mod tests {
         assert_eq!(db_err.constraint(), Some("task_schedule_warehouse_fk"));
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn test_upsert_writes_only_when_its_condition_holds(pool: PgPool) {
         let (warehouse_id, project_id) = setup_warehouse(pool.clone()).await;
         let q = queue();
@@ -1343,7 +1343,7 @@ mod tests {
         assert_eq!(get(&pool, &created).await.interval, hours(2));
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn test_project_schedule_states_list_every_project_once(pool: PgPool) {
         let (warehouse_id, project_id) = setup_warehouse(pool.clone()).await;
         let q = queue();
@@ -1366,7 +1366,7 @@ mod tests {
             chrono::Duration::hours(3),
         )
         .await;
-        sqlx::query(
+        pgdb::query(
             "INSERT INTO task_config (task_config_id, project_id, warehouse_id, queue_name, config) \
              VALUES ($1, $2, NULL, $3, '{\"a\": 1}')",
         )
@@ -1377,7 +1377,7 @@ mod tests {
         .await
         .unwrap();
         // Neither is a warehouse's config of the queue.
-        sqlx::query(
+        pgdb::query(
             "INSERT INTO task_config (task_config_id, project_id, warehouse_id, queue_name, config) \
              VALUES ($1, $2, $3, $4, '{\"a\": 2}')",
         )
@@ -1388,7 +1388,7 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
-        sqlx::query("INSERT INTO project (project_id, project_name) VALUES ('zzz', 'zzz')")
+        pgdb::query("INSERT INTO project (project_id, project_name) VALUES ('zzz', 'zzz')")
             .execute(&pool)
             .await
             .unwrap();
@@ -1415,7 +1415,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn test_deleting_a_warehouses_schedules_includes_newer_versions(pool: PgPool) {
         let (project_id, warehouse_id, other_warehouse_id) =
             setup_two_warehouses(pool.clone()).await;
@@ -1448,7 +1448,7 @@ mod tests {
             chrono::Duration::hours(1),
         )
         .await;
-        sqlx::query("UPDATE task_schedule SET spec_version = 99 WHERE schedule_key = 'newer'")
+        pgdb::query("UPDATE task_schedule SET spec_version = 99 WHERE schedule_key = 'newer'")
             .execute(&pool)
             .await
             .unwrap();
@@ -1466,7 +1466,7 @@ mod tests {
         delete_warehouse_task_schedules(&mut conn, warehouse_id)
             .await
             .unwrap();
-        let left: BTreeSet<Uuid> = sqlx::query_scalar("SELECT schedule_id FROM task_schedule")
+        let left: BTreeSet<Uuid> = pgdb::query_scalar("SELECT schedule_id FROM task_schedule")
             .fetch_all(&pool)
             .await
             .unwrap()
@@ -1478,9 +1478,9 @@ mod tests {
         );
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn test_schedule_ids_keep_their_encoding(pool: PgPool) {
-        let ids: (Uuid, Uuid) = sqlx::query_as(
+        let ids: (Uuid, Uuid) = pgdb::query_as(
             "SELECT task_schedule_id('p', NULL, 'q', 'k'), \
              task_schedule_id('p', '00000000-0000-0000-0000-000000000001', 'q', 'k')",
         )
@@ -1496,7 +1496,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn test_tick_while_instance_active_waits_and_its_run_covers_the_missed_ticks(
         pool: PgPool,
     ) {
@@ -1542,7 +1542,7 @@ mod tests {
         assert_eq!(after.missed_runs, 1);
         assert_eq!(after.next_run_at, before.next_run_at);
         let scheduled_for: DateTime<Utc> =
-            sqlx::query_scalar("SELECT scheduled_for FROM task WHERE task_id = $1")
+            pgdb::query_scalar("SELECT scheduled_for FROM task WHERE task_id = $1")
                 .bind(*tick.task_id)
                 .fetch_one(&pool)
                 .await
@@ -1550,7 +1550,7 @@ mod tests {
         assert_eq!(scheduled_for, tick.tick);
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn test_recreated_schedule_keeps_its_id_and_waits_for_its_active_instance(pool: PgPool) {
         let (warehouse_id, project_id) = setup_warehouse(pool.clone()).await;
         clear_schedules(&pool).await;
@@ -1594,7 +1594,7 @@ mod tests {
         assert_ne!(second, first);
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn test_enabling_a_disabled_schedule_moves_its_next_run_to_its_next_tick(pool: PgPool) {
         let (warehouse_id, project_id) = setup_warehouse(pool.clone()).await;
         clear_schedules(&pool).await;
@@ -1642,7 +1642,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn test_schedule_of_a_newer_spec_version_is_left_alone(pool: PgPool) {
         let (warehouse_id, project_id) = setup_warehouse(pool.clone()).await;
         clear_schedules(&pool).await;
@@ -1656,7 +1656,7 @@ mod tests {
             chrono::Duration::minutes(1),
         )
         .await;
-        sqlx::query("UPDATE task_schedule SET spec_version = 2 WHERE schedule_id = $1")
+        pgdb::query("UPDATE task_schedule SET spec_version = 2 WHERE schedule_id = $1")
             .bind(*schedule.schedule_id)
             .execute(&pool)
             .await
@@ -1695,7 +1695,7 @@ mod tests {
             (q.clone(), "calendar")
         );
         let interval: i64 =
-            sqlx::query_scalar("SELECT interval_seconds FROM task_schedule WHERE schedule_id = $1")
+            pgdb::query_scalar("SELECT interval_seconds FROM task_schedule WHERE schedule_id = $1")
                 .bind(*schedule.schedule_id)
                 .fetch_one(&pool)
                 .await
@@ -1703,7 +1703,7 @@ mod tests {
         assert_eq!(interval, 60);
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn test_trigger_adds_a_run_and_leaves_next_run_untouched(pool: PgPool) {
         let (warehouse_id, project_id) = setup_warehouse(pool.clone()).await;
         clear_schedules(&pool).await;
@@ -1771,7 +1771,7 @@ mod tests {
         assert_eq!(e.schedule_id, missing);
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn test_upsert_keeps_next_run_unless_timing_changes(pool: PgPool) {
         let (warehouse_id, project_id) = setup_warehouse(pool.clone()).await;
         clear_schedules(&pool).await;
@@ -1848,7 +1848,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn test_failed_attempts_back_off_then_go_terminal_without_stopping_the_schedule(
         pool: PgPool,
     ) {
@@ -1907,7 +1907,7 @@ mod tests {
                     .is_none(),
                 "attempt {attempt} must not be retried before its backoff"
             );
-            sqlx::query("UPDATE task SET scheduled_for = now() WHERE task_id = $1")
+            pgdb::query("UPDATE task SET scheduled_for = now() WHERE task_id = $1")
                 .bind(*task_id)
                 .execute(&pool)
                 .await
@@ -1916,7 +1916,7 @@ mod tests {
 
         // Terminal: gone from `task`, five failed attempts in the log.
         assert_eq!(active_task_ids(&pool, schedule.schedule_id).await, vec![]);
-        let failed: i64 = sqlx::query_scalar(
+        let failed: i64 = pgdb::query_scalar(
             "SELECT count(*) FROM task_log WHERE task_id = $1 AND status = 'failed'",
         )
         .bind(*task_id)
@@ -1932,7 +1932,7 @@ mod tests {
         assert_eq!(get(&pool, &schedule).await.missed_runs, 0);
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn test_enqueue_reports_inserted_then_existing(pool: PgPool) {
         let (warehouse_id, project_id) = setup_warehouse(pool.clone()).await;
         let q: &'static TaskQueueName = Box::leak(Box::new(queue()));
@@ -2036,7 +2036,7 @@ mod tests {
         t.commit().await.unwrap();
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn test_reparent_moves_pending_task_and_payload_together(pool: PgPool) {
         let (warehouse_id, project_id) = setup_warehouse(pool.clone()).await;
         let q: &'static TaskQueueName = Box::leak(Box::new(queue()));
@@ -2082,7 +2082,7 @@ mod tests {
         .unwrap();
         t.commit().await.unwrap();
         // Make `running` the one a worker holds.
-        sqlx::query("UPDATE task SET status = 'running' WHERE task_id = $1")
+        pgdb::query("UPDATE task SET status = 'running' WHERE task_id = $1")
             .bind(*running)
             .execute(&pool)
             .await
@@ -2131,7 +2131,7 @@ mod tests {
         );
         t.commit().await.unwrap();
 
-        let rows: Vec<(Uuid, Option<Uuid>, serde_json::Value)> = sqlx::query_as(
+        let rows: Vec<(Uuid, Option<Uuid>, serde_json::Value)> = pgdb::query_as(
             "SELECT task_id, parent_task_id, task_data FROM task WHERE task_id = ANY($1) \
              ORDER BY task_id",
         )
@@ -2170,7 +2170,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn test_list_tasks_by_parent_spans_task_and_task_log(pool: PgPool) {
         let (warehouse_id, project_id) = setup_warehouse(pool.clone()).await;
         let q: &'static TaskQueueName = Box::leak(Box::new(queue()));
@@ -2197,7 +2197,7 @@ mod tests {
         t.commit().await.unwrap();
 
         // Finish `child_1`, so it lives in `task_log` only.
-        sqlx::query(
+        pgdb::query(
             "UPDATE task SET scheduled_for = now() + interval '1 hour' WHERE task_id <> $1",
         )
         .bind(*child_1)
@@ -2236,7 +2236,7 @@ mod tests {
     #[test]
     fn test_task_schedules_migration_is_the_file_that_adds_them() {
         assert_eq!(
-            sqlx::migrate!()
+            pgdb::migrate!()
                 .iter()
                 .find(|m| m.version == TASK_SCHEDULES_MIGRATION)
                 .map(|m| m.description.to_string()),
@@ -2245,20 +2245,20 @@ mod tests {
     }
 
     async fn apply_migrations(pool: &PgPool, filter: impl Fn(i64) -> bool) {
-        let migrator = sqlx::migrate!();
+        let migrator = pgdb::migrate!();
         for migration in migrator.iter().filter(|m| filter(m.version)) {
-            sqlx::raw_sql(migration.sql.clone())
+            pgdb::raw_sql(migration.sql.clone())
                 .execute(pool)
                 .await
                 .unwrap_or_else(|e| panic!("migration {} failed: {e}", migration.version));
         }
     }
 
-    #[sqlx::test(migrations = false)]
+    #[pgdb::test(migrations = false)]
     async fn test_migration_applies_to_a_database_with_tasks(pool: PgPool) {
         apply_migrations(&pool, |v| v < TASK_SCHEDULES_MIGRATION).await;
 
-        sqlx::query(
+        pgdb::query(
             "INSERT INTO project (project_id, project_name) VALUES ('p-legacy', 'a'), ('p-new', 'b')",
         )
         .execute(&pool)
@@ -2266,7 +2266,7 @@ mod tests {
         .unwrap();
         let legacy_task = Uuid::now_v7();
         let other_task = Uuid::now_v7();
-        sqlx::query(
+        pgdb::query(
             "INSERT INTO task (task_id, project_id, queue_name, status, scheduled_for, task_data, \
              entity_type) VALUES \
              ($1, 'p-legacy', 'task_log_cleanup', 'scheduled', now(), '{}', 'project'), \
@@ -2281,7 +2281,7 @@ mod tests {
         apply_migrations(&pool, |v| v >= TASK_SCHEDULES_MIGRATION).await;
 
         // Schedules come from the post-migration hooks, not from the migration.
-        let schedules: i64 = sqlx::query_scalar("SELECT count(*) FROM task_schedule")
+        let schedules: i64 = pgdb::query_scalar("SELECT count(*) FROM task_schedule")
             .fetch_one(&pool)
             .await
             .unwrap();
@@ -2289,7 +2289,7 @@ mod tests {
 
         // Existing tasks are untouched.
         let tasks: Vec<(Uuid, Option<Uuid>)> =
-            sqlx::query_as("SELECT task_id, entity_id FROM task ORDER BY task_id")
+            pgdb::query_as("SELECT task_id, entity_id FROM task ORDER BY task_id")
                 .fetch_all(&pool)
                 .await
                 .unwrap();
@@ -2298,7 +2298,7 @@ mod tests {
         assert_eq!(tasks, expected);
 
         // The relaxed checks: a project task may name its schedule, but still has no name.
-        sqlx::query(
+        pgdb::query(
             "INSERT INTO task (task_id, project_id, queue_name, status, task_data, entity_type, \
              entity_id) VALUES ($1, 'p-new', 'q', 'scheduled', '{}', 'project', $2)",
         )
@@ -2307,7 +2307,7 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
-        let err = sqlx::query(
+        let err = pgdb::query(
             "INSERT INTO task (task_id, project_id, queue_name, status, task_data, entity_type, \
              entity_id, entity_name) VALUES ($1, 'p-new', 'q2', 'scheduled', '{}', 'project', $2, \
              ARRAY['x'])",
@@ -2321,7 +2321,7 @@ mod tests {
         assert_eq!(db_err.code().as_deref(), Some("23514"));
         assert_eq!(db_err.constraint(), Some("task_entity_check"));
 
-        let validated: Vec<(String, bool)> = sqlx::query_as(
+        let validated: Vec<(String, bool)> = pgdb::query_as(
             "SELECT conname::text, convalidated FROM pg_constraint \
              WHERE conname IN ('task_entity_check', 'task_log_entity_check') ORDER BY conname",
         )

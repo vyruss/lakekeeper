@@ -21,7 +21,7 @@ use lakekeeper::{
     },
 };
 use lakekeeper_io::Location;
-use sqlx::types::Json;
+use pgdb::types::Json;
 use uuid::Uuid;
 
 use super::dbutils::DBErrorHandler;
@@ -134,13 +134,13 @@ impl NamespaceWithParentVersionRow {
 pub(crate) async fn get_namespaces_by_id<
     'c,
     'e: 'c,
-    E: sqlx::Executor<'c, Database = sqlx::Postgres>,
+    E: pgdb::Executor<'c, Database = pgdb::Postgres>,
 >(
     warehouse_id: WarehouseId,
     namespace_ids: &[NamespaceId],
     connection: E,
 ) -> std::result::Result<Vec<NamespaceWithParent>, CatalogGetNamespaceError> {
-    let rows = sqlx::query_as!(
+    let rows = pgdb::query_as!(
         NamespaceWithParentVersionRow,
         r#"
         with selected_ns as (
@@ -201,7 +201,7 @@ pub(crate) async fn get_namespaces_by_id<
 pub(crate) async fn get_namespaces_by_name<
     'c,
     'e: 'c,
-    E: sqlx::Executor<'c, Database = sqlx::Postgres>,
+    E: pgdb::Executor<'c, Database = pgdb::Postgres>,
 >(
     warehouse_id: WarehouseId,
     namespace: &[&NamespaceIdent],
@@ -214,7 +214,7 @@ pub(crate) async fn get_namespaces_by_name<
         .map(|ns| serde_json::to_value(*ns).map_err(|e| SerializationError::new("namespace", e)))
         .collect::<Result<Vec<_>, _>>()?;
 
-    let rows = sqlx::query_as!(
+    let rows = pgdb::query_as!(
         NamespaceWithParentVersionRow,
         r#"
         with requested_namespaces as (
@@ -387,7 +387,7 @@ pub(crate) async fn list_namespaces(
         return_uuids: _,
         return_protection_status: _,
     }: &ListNamespacesQuery,
-    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    transaction: &mut pgdb::Transaction<'_, pgdb::Postgres>,
 ) -> std::result::Result<CatalogListNamespacesResponse, CatalogListNamespaceError> {
     let page_size = CONFIG.page_size_or_pagination_max(*page_size);
 
@@ -415,7 +415,7 @@ pub(crate) async fn list_namespaces(
         // Get all namespaces where the "name" array has
         // length(parent) + 1 elements, and the first length(parent)
         // elements are equal to parent.
-        sqlx::query_as!(
+        pgdb::query_as!(
             ListNamespaceRow,
             r#"
             WITH list_entries AS (
@@ -483,7 +483,7 @@ pub(crate) async fn list_namespaces(
         .into_iter()
         .collect::<Vec<_>>()
     } else {
-        sqlx::query_as!(
+        pgdb::query_as!(
             ListNamespaceRow,
             r#"
             WITH list_entries AS (
@@ -574,9 +574,9 @@ struct LockedParentNamespace {
 async fn lock_parent_namespace(
     warehouse_id: WarehouseId,
     parent: &NamespaceIdent,
-    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    transaction: &mut pgdb::Transaction<'_, pgdb::Postgres>,
 ) -> std::result::Result<Option<LockedParentNamespace>, CatalogBackendError> {
-    Ok(sqlx::query!(
+    Ok(pgdb::query!(
         r#"
             SELECT namespace_id, namespace_name
             FROM namespace
@@ -599,7 +599,7 @@ pub(crate) async fn create_namespace(
     warehouse_id: WarehouseId,
     namespace_id: NamespaceId,
     request: CreateNamespaceRequest,
-    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    transaction: &mut pgdb::Transaction<'_, pgdb::Postgres>,
 ) -> std::result::Result<NamespaceWithParent, CatalogCreateNamespaceError> {
     let CreateNamespaceRequest {
         namespace,
@@ -640,7 +640,7 @@ pub(crate) async fn create_namespace(
     let canonical_parent = locked_parent.as_ref().map(|r| r.namespace_name.as_slice());
     let has_parent = canonical_parent.is_some();
 
-    let row = sqlx::query_as!(
+    let row = pgdb::query_as!(
         NamespaceWithParentVersionRow,
         r#"
         WITH inserted_ns AS (
@@ -701,18 +701,18 @@ pub(crate) async fn create_namespace(
     .fetch_one(&mut **transaction)
     .await
     .map_err(|e| match e {
-        sqlx::Error::Database(ref db_error) if db_error.is_unique_violation() => {
+        pgdb::Error::Database(ref db_error) if db_error.is_unique_violation() => {
             tracing::debug!("Namespace already exists: {db_error:?}");
             CatalogCreateNamespaceError::from(NamespaceAlreadyExists::new(
                 warehouse_id,
                 namespace.clone(),
             ))
         }
-        sqlx::Error::Database(ref db_error) if db_error.is_foreign_key_violation() => {
+        pgdb::Error::Database(ref db_error) if db_error.is_foreign_key_violation() => {
             tracing::debug!("Namespace foreign key violation: {db_error:?}");
             WarehouseIdNotFound::new(warehouse_id).into()
         }
-        e @ sqlx::Error::RowNotFound => {
+        e @ pgdb::Error::RowNotFound => {
             tracing::debug!("Warehouse not found: {e:?}");
             WarehouseIdNotFound::new(warehouse_id).into()
         }
@@ -739,16 +739,16 @@ pub(crate) async fn create_namespace(
 /// Rewrite namespace path prefixes that disagree with their parent row's spelling, returning the
 /// number of rows changed.
 pub(crate) async fn repair_namespace_path_casing(
-    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    transaction: &mut pgdb::Transaction<'_, pgdb::Postgres>,
 ) -> std::result::Result<u64, CatalogBackendError> {
-    let max_depth: Option<i32> = sqlx::query_scalar!(r#"SELECT max(depth) FROM namespace"#)
+    let max_depth: Option<i32> = pgdb::query_scalar!(r#"SELECT max(depth) FROM namespace"#)
         .fetch_one(&mut **transaction)
         .await
         .map_err(DBErrorHandler::into_catalog_backend_error)?;
 
     let mut repaired = 0;
     for depth in 2..=max_depth.unwrap_or(1) {
-        repaired += sqlx::query!(
+        repaired += pgdb::query!(
             r#"
             UPDATE namespace c
             SET namespace_name = p.namespace_name || c.namespace_name[$1:]
@@ -777,7 +777,7 @@ pub(crate) async fn move_namespace(
     namespace_id: NamespaceId,
     destination: &NamespaceIdent,
     force: bool,
-    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    transaction: &mut pgdb::Transaction<'_, pgdb::Postgres>,
 ) -> std::result::Result<MovedNamespace, CatalogMoveNamespaceError> {
     // Lock the row we are about to move for the remainder of the transaction, so that a
     // concurrent move/drop/create cannot invalidate the checks below. `FOR UPDATE OF n`
@@ -787,7 +787,7 @@ pub(crate) async fn move_namespace(
     //
     // Selects the full row, not just what the guards need, so that the no-op path below
     // can answer from it without a second read.
-    let source = sqlx::query_as!(
+    let source = pgdb::query_as!(
         NamespaceWithParentVersionRow,
         r#"
         SELECT
@@ -874,7 +874,7 @@ pub(crate) async fn move_namespace(
     // `create_namespace` that held the source row's lock while we were blocked becomes visible
     // here as soon as it commits. Folded into the locking SELECT, this guard would run against
     // the snapshot taken *before* we blocked and would miss that child.
-    let has_children = sqlx::query_scalar!(
+    let has_children = pgdb::query_scalar!(
         r#"
         SELECT coalesce((
             SELECT namespace_name[1:$2] = $3
@@ -974,7 +974,7 @@ pub(crate) async fn move_namespace(
     // cannot double-bump when it does fire. Both no-op checks — byte-exact at the top of this
     // function, and canonical once the parent is known — return before this point, so a request
     // that changes nothing still bumps nothing.
-    let row = sqlx::query_as!(
+    let row = pgdb::query_as!(
         NamespaceWithParentVersionRow,
         r#"
         WITH updated_ns AS (
@@ -1028,7 +1028,7 @@ pub(crate) async fn move_namespace(
     .fetch_optional(&mut **transaction)
     .await
     .map_err(|e| match e {
-        sqlx::Error::Database(ref db_error) if db_error.is_unique_violation() => {
+        pgdb::Error::Database(ref db_error) if db_error.is_unique_violation() => {
             tracing::debug!("Move destination already exists: {db_error:?}");
             CatalogMoveNamespaceError::from(NamespaceAlreadyExists::new(
                 warehouse_id,
@@ -1060,9 +1060,9 @@ pub(crate) async fn drop_namespace(
         purge: _purge,
         recursive,
     }: NamespaceDropFlags,
-    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    transaction: &mut pgdb::Transaction<'_, pgdb::Postgres>,
 ) -> std::result::Result<NamespaceDropInfo, CatalogNamespaceDropError> {
-    let info = sqlx::query!(r#"
+    let info = pgdb::query!(r#"
         WITH namespace_info AS (
             SELECT namespace_name, namespace_id, protected, namespace_properties->>'location' AS location
             FROM namespace
@@ -1112,7 +1112,7 @@ pub(crate) async fn drop_namespace(
         *warehouse_id,
         *namespace_id,
     ).fetch_one(&mut **transaction).await.map_err(|e|
-        if let sqlx::Error::RowNotFound = e {
+        if let pgdb::Error::RowNotFound = e {
             CatalogNamespaceDropError::from(NamespaceNotFound::new(warehouse_id, namespace_id))
          } else {
             e.into_catalog_backend_error().into()
@@ -1170,7 +1170,7 @@ pub(crate) async fn drop_namespace(
     // A view elsewhere then loads with an empty default namespace, as when its default
     // namespace does not exist. Not filtered by warehouse: older view versions may point at a
     // namespace of another warehouse.
-    let record = sqlx::query!(
+    let record = pgdb::query!(
         r#"
         WITH dropped_tabulars AS (
             DELETE FROM tabular
@@ -1196,7 +1196,7 @@ pub(crate) async fn drop_namespace(
     .execute(&mut **transaction)
     .await
     .map_err(|e| match &e {
-        sqlx::Error::Database(db_error) if db_error.is_foreign_key_violation() => {
+        pgdb::Error::Database(db_error) if db_error.is_foreign_key_violation() => {
             CatalogNamespaceDropError::from(NamespaceNotEmpty::new(
                 warehouse_id,
                 namespace_ident.clone(),
@@ -1314,9 +1314,9 @@ pub(crate) async fn set_namespace_protected(
     warehouse_id: WarehouseId,
     namespace_id: NamespaceId,
     protect: bool,
-    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    transaction: &mut pgdb::Transaction<'_, pgdb::Postgres>,
 ) -> std::result::Result<NamespaceWithParent, CatalogSetNamespaceProtectedError> {
-    let row = sqlx::query_as!(
+    let row = pgdb::query_as!(
         NamespaceWithParentVersionRow,
         r#"
         WITH updated_ns AS (
@@ -1366,7 +1366,7 @@ pub(crate) async fn set_namespace_protected(
     .fetch_one(&mut **transaction)
     .await
     .map_err(|e| {
-        if let sqlx::Error::RowNotFound = e {
+        if let pgdb::Error::RowNotFound = e {
             CatalogSetNamespaceProtectedError::from(NamespaceNotFound::new(
                 warehouse_id,
                 namespace_id,
@@ -1386,7 +1386,7 @@ pub(crate) async fn update_namespace_properties(
     namespace_id: NamespaceId,
     updates: &HashMap<String, String>,
     removals: &[String],
-    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    transaction: &mut pgdb::Transaction<'_, pgdb::Postgres>,
 ) -> std::result::Result<UpdatedNamespaceProperties, CatalogUpdateNamespacePropertiesError> {
     let updates = serde_json::to_value(updates)
         .map_err(|e| NamespacePropertiesSerializationError::new(warehouse_id, namespace_id, e))?;
@@ -1394,7 +1394,7 @@ pub(crate) async fn update_namespace_properties(
 
     // Lock the row, then update it in a second statement: one statement that locks the row and
     // then updates it can deadlock behind other lockers. The update sees exactly the locked row.
-    let previous = sqlx::query_scalar!(
+    let previous = pgdb::query_scalar!(
         r#"
         SELECT namespace_properties as "properties: Json<Option<HashMap<String, String>>>"
         FROM namespace
@@ -1413,7 +1413,7 @@ pub(crate) async fn update_namespace_properties(
     .ok_or_else(not_found)?;
 
     // A stored JSON `null` counts as no properties.
-    let row = sqlx::query_as!(
+    let row = pgdb::query_as!(
         NamespaceWithParentVersionRow,
         r#"
         WITH updated_ns AS (
@@ -1468,7 +1468,7 @@ pub(crate) async fn update_namespace_properties(
     .fetch_one(&mut **transaction)
     .await
     .map_err(|e| match e {
-        sqlx::Error::RowNotFound => CatalogUpdateNamespacePropertiesError::from(not_found()),
+        pgdb::Error::RowNotFound => CatalogUpdateNamespacePropertiesError::from(not_found()),
         _ => e.into_catalog_backend_error().into(),
     })?;
 
@@ -1534,8 +1534,8 @@ pub mod tests {
         response
     }
 
-    #[sqlx::test]
-    async fn test_namespace_lifecycle(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_namespace_lifecycle(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
 
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
@@ -1676,8 +1676,8 @@ pub mod tests {
 
     /// A namespace created without properties stores JSON `null`, which an update treats as
     /// empty. A key in both `updates` and `removals` is removed first, then set.
-    #[sqlx::test]
-    async fn test_update_namespace_properties_without_stored_properties(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_update_namespace_properties_without_stored_properties(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
         let namespace = NamespaceIdent::from_vec(vec!["test".to_string()]).unwrap();
@@ -1706,8 +1706,8 @@ pub mod tests {
         );
     }
 
-    #[sqlx::test]
-    async fn test_pagination(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_pagination(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
 
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
@@ -1826,8 +1826,8 @@ pub mod tests {
         assert_eq!(namespaces.into_hashmap(), HashMap::new());
     }
 
-    #[sqlx::test]
-    async fn test_get_nested_namespace(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_get_nested_namespace(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
 
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
@@ -1857,8 +1857,8 @@ pub mod tests {
         assert_eq!(&result.parents[0], &parent_namespace);
     }
 
-    #[sqlx::test]
-    async fn test_get_nonexistent_namespace(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_get_nonexistent_namespace(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
 
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
@@ -1874,8 +1874,8 @@ pub mod tests {
         assert_eq!(result, None);
     }
 
-    #[sqlx::test]
-    async fn test_drop_nonexistent_namespace(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_drop_nonexistent_namespace(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
 
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
@@ -1898,8 +1898,8 @@ pub mod tests {
         ));
     }
 
-    #[sqlx::test]
-    async fn test_cannot_drop_nonempty_namespace(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_cannot_drop_nonempty_namespace(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
 
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
@@ -1939,8 +1939,8 @@ pub mod tests {
     // non-recursive guard checked only active tabulars, so the FK CASCADE on
     // namespace deletion would hard-delete the soft-deleted rows and orphan their
     // expiration tasks.
-    #[sqlx::test]
-    async fn test_cannot_drop_namespace_with_soft_deleted_tabulars(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_cannot_drop_namespace_with_soft_deleted_tabulars(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
 
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
@@ -1995,8 +1995,8 @@ pub mod tests {
     // Non-recursive drop must fail when the namespace contains a generic table.
     // Exercises the `entity_type IN ('table', 'view', 'generic-table')` branch in
     // the drop_namespace SQL.
-    #[sqlx::test]
-    async fn test_cannot_drop_namespace_with_generic_tables(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_cannot_drop_namespace_with_generic_tables(pool: pgdb::PgPool) {
         use lakekeeper::service::{
             CatalogGenericTableOps as _, GenericTableCreation, GenericTableFormat, GenericTableId,
         };
@@ -2052,8 +2052,8 @@ pub mod tests {
     }
 
     // Recursive drop must succeed and surface the generic table as a child.
-    #[sqlx::test]
-    async fn test_can_recursive_drop_namespace_with_generic_tables(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_can_recursive_drop_namespace_with_generic_tables(pool: pgdb::PgPool) {
         use lakekeeper::service::{
             CatalogGenericTableOps as _, GenericTableCreation, GenericTableFormat, GenericTableId,
         };
@@ -2116,8 +2116,8 @@ pub mod tests {
         trx.commit().await.unwrap();
     }
 
-    #[sqlx::test]
-    async fn test_can_recursive_drop_nonempty_namespace(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_can_recursive_drop_nonempty_namespace(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
 
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
@@ -2179,7 +2179,7 @@ pub mod tests {
 
     /// Creates a view in `namespace_id` whose versions all use `default_namespace`.
     async fn create_view_with_default_namespace(
-        pool: &sqlx::PgPool,
+        pool: &pgdb::PgPool,
         warehouse_id: WarehouseId,
         namespace_id: NamespaceId,
         name: &str,
@@ -2213,10 +2213,10 @@ pub mod tests {
 
     /// The stored default namespace of each of the view's versions, by version id.
     async fn stored_default_namespace_ids(
-        pool: &sqlx::PgPool,
+        pool: &pgdb::PgPool,
         view_id: ViewId,
     ) -> Vec<Option<Uuid>> {
-        sqlx::query_scalar(
+        pgdb::query_scalar(
             "SELECT default_namespace_id FROM view_version WHERE view_id = $1 ORDER BY version_id",
         )
         .bind(*view_id)
@@ -2225,9 +2225,9 @@ pub mod tests {
         .unwrap()
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn test_can_recursive_drop_namespace_holding_a_view_that_defaults_to_it(
-        pool: sqlx::PgPool,
+        pool: pgdb::PgPool,
     ) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
@@ -2274,9 +2274,9 @@ pub mod tests {
         );
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn test_dropping_a_namespace_clears_it_as_the_default_of_views_elsewhere(
-        pool: sqlx::PgPool,
+        pool: pgdb::PgPool,
     ) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
@@ -2337,9 +2337,9 @@ pub mod tests {
 
     /// Versions written before default namespaces were resolved within the view's warehouse
     /// can point at a namespace of another warehouse.
-    #[sqlx::test]
+    #[pgdb::test]
     async fn test_dropping_a_namespace_clears_it_as_the_default_of_views_in_other_warehouses(
-        pool: sqlx::PgPool,
+        pool: pgdb::PgPool,
     ) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
@@ -2357,7 +2357,7 @@ pub mod tests {
         let view_id =
             create_view_with_default_namespace(&pool, other_warehouse_id, other_id, "v", &dropped)
                 .await;
-        sqlx::query("UPDATE view_version SET default_namespace_id = $1 WHERE view_id = $2")
+        pgdb::query("UPDATE view_version SET default_namespace_id = $1 WHERE view_id = $2")
             .bind(*dropped_id)
             .bind(*view_id)
             .execute(&pool)
@@ -2386,13 +2386,13 @@ pub mod tests {
     /// The delete triggers of `tabular`'s two keys on `namespace` fire in name order, and each
     /// name ends in the trigger's OID. Re-creating the keys puts the non-cascading one first,
     /// the order in which a namespace delete left to the cascade fails.
-    #[sqlx::test]
-    async fn test_recursive_drop_does_not_depend_on_foreign_key_trigger_order(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_recursive_drop_does_not_depend_on_foreign_key_trigger_order(pool: pgdb::PgPool) {
         const ID_KEY: &str = "tabular_warehouse_id_namespace_id_fkey";
         const NAME_KEY: &str = "tabular_warehouse_id_namespace_id_namespace_name_fkey";
 
         let delete_trigger_order = || async {
-            sqlx::query_scalar::<_, String>(
+            pgdb::query_scalar::<_, String>(
                 "SELECT c.conname::text FROM pg_trigger t \
                  JOIN pg_constraint c ON c.oid = t.tgconstraint \
                  WHERE t.tgrelid = 'namespace'::regclass AND c.conrelid = 'tabular'::regclass \
@@ -2407,7 +2407,7 @@ pub mod tests {
         // crosses a power of ten or wraps during it; two consecutive rounds cannot both do that.
         for _ in 0..2 {
             for key in [NAME_KEY, ID_KEY] {
-                let definition: String = sqlx::query_scalar(
+                let definition: String = pgdb::query_scalar(
                     "SELECT pg_get_constraintdef(oid) FROM pg_constraint \
                      WHERE conrelid = 'tabular'::regclass AND conname = $1",
                 )
@@ -2415,7 +2415,7 @@ pub mod tests {
                 .fetch_one(&pool)
                 .await
                 .unwrap();
-                sqlx::query(sqlx::AssertSqlSafe(format!(
+                pgdb::query(pgdb::AssertSqlSafe(format!(
                     "ALTER TABLE tabular DROP CONSTRAINT {key}, ADD CONSTRAINT {key} {definition}"
                 )))
                 .execute(&pool)
@@ -2481,7 +2481,7 @@ pub mod tests {
         expected.sort_by_key(|id| **id);
         assert_eq!(dropped_tables, expected);
         let remaining: i64 =
-            sqlx::query_scalar("SELECT count(*) FROM tabular WHERE tabular_id = ANY($1)")
+            pgdb::query_scalar("SELECT count(*) FROM tabular WHERE tabular_id = ANY($1)")
                 .bind(vec![*table.table_id, *child_table.table_id])
                 .fetch_one(&pool)
                 .await
@@ -2489,8 +2489,8 @@ pub mod tests {
         assert_eq!(remaining, 0);
     }
 
-    #[sqlx::test]
-    async fn test_cannot_drop_namespace_with_sub_namespaces(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_cannot_drop_namespace_with_sub_namespaces(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
 
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
@@ -2539,8 +2539,8 @@ pub mod tests {
         .unwrap();
     }
 
-    #[sqlx::test]
-    async fn test_can_recursive_drop_namespace_with_sub_namespaces(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_can_recursive_drop_namespace_with_sub_namespaces(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
 
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
@@ -2597,8 +2597,8 @@ pub mod tests {
         assert_eq!(ns.len(), 0);
     }
 
-    #[sqlx::test]
-    async fn test_drop_namespace_returns_locations_of_dropped_namespaces(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_drop_namespace_returns_locations_of_dropped_namespaces(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
         let location = |path: &str| format!("s3://bucket/wh/{path}");
@@ -2643,8 +2643,8 @@ pub mod tests {
         );
     }
 
-    #[sqlx::test]
-    async fn test_case_insensitive_but_preserve_case(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_case_insensitive_but_preserve_case(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
 
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
@@ -2693,8 +2693,8 @@ pub mod tests {
         ));
     }
 
-    #[sqlx::test]
-    async fn test_cannot_drop_protected_namespace(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_cannot_drop_protected_namespace(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
 
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
@@ -2732,8 +2732,8 @@ pub mod tests {
         ));
     }
 
-    #[sqlx::test]
-    async fn test_can_force_drop_protected_namespace(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_can_force_drop_protected_namespace(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
 
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
@@ -2772,8 +2772,8 @@ pub mod tests {
         assert!(result.open_tasks.is_empty());
     }
 
-    #[sqlx::test]
-    async fn test_can_recursive_force_drop_nonempty_protected_namespace(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_can_recursive_force_drop_nonempty_protected_namespace(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
 
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
@@ -2835,8 +2835,8 @@ pub mod tests {
         assert_eq!(drop_info.open_tasks.len(), 0);
     }
 
-    #[sqlx::test]
-    async fn test_can_recursive_force_drop_namespace_with_protected_table(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_can_recursive_force_drop_namespace_with_protected_table(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
 
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
@@ -2905,8 +2905,8 @@ pub mod tests {
         transaction.commit().await.unwrap();
     }
 
-    #[sqlx::test]
-    async fn test_list_namespaces_with_hierarchy(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_list_namespaces_with_hierarchy(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
 
@@ -3015,8 +3015,8 @@ pub mod tests {
         assert!(!grandchild_hierarchy.is_root());
     }
 
-    #[sqlx::test]
-    async fn test_list_namespaces_multiple_hierarchies(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_list_namespaces_multiple_hierarchies(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
 
@@ -3126,8 +3126,8 @@ pub mod tests {
         );
     }
 
-    #[sqlx::test]
-    async fn test_list_namespaces_pagination_with_hierarchy(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_list_namespaces_pagination_with_hierarchy(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
 
@@ -3222,8 +3222,8 @@ pub mod tests {
         }
     }
 
-    #[sqlx::test]
-    async fn test_list_namespaces_deep_hierarchy(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_list_namespaces_deep_hierarchy(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
 
@@ -3295,8 +3295,8 @@ pub mod tests {
         assert!(parent1.is_root());
     }
 
-    #[sqlx::test]
-    async fn test_list_namespaces_preserves_case(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_list_namespaces_preserves_case(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
 
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
@@ -3328,8 +3328,8 @@ pub mod tests {
         assert_eq!(stored.namespace_ident(), &ns_mixed);
     }
 
-    #[sqlx::test]
-    async fn test_get_namespace_case_insensitive_lookup(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_get_namespace_case_insensitive_lookup(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
 
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
@@ -3376,8 +3376,8 @@ pub mod tests {
     /// requester's case, and subsequent by-id lookups return that case — making
     /// id-based lookups non-deterministic (depending on whoever populated the
     /// cache first).
-    #[sqlx::test]
-    async fn test_id_lookup_returns_canonical_case(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_id_lookup_returns_canonical_case(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
 
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
@@ -3423,8 +3423,8 @@ pub mod tests {
     /// Cache hits must carry the current caller's case, not whichever case
     /// populated the cache first. Two different-case lookups should each get
     /// their own case back.
-    #[sqlx::test]
-    async fn test_cache_hit_returns_callers_case(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_cache_hit_returns_callers_case(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
 
@@ -3475,8 +3475,8 @@ pub mod tests {
 
     /// Multi-level lookup must return the caller's case for the leaf AND all
     /// ancestor levels of the hierarchy.
-    #[sqlx::test]
-    async fn test_hierarchy_lookup_applies_case_to_all_levels(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_hierarchy_lookup_applies_case_to_all_levels(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
 
@@ -3540,8 +3540,8 @@ pub mod tests {
     /// and the keys it builds from it are case-sensitive. Deduplicating the requested
     /// arrays case-insensitively would leave one arbitrary spelling with a row and
     /// the others with none, which reads downstream as "namespace not found".
-    #[sqlx::test]
-    async fn every_requested_spelling_maps_to_the_same_namespace(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn every_requested_spelling_maps_to_the_same_namespace(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
 
@@ -3582,8 +3582,8 @@ pub mod tests {
         );
     }
 
-    #[sqlx::test]
-    async fn test_batch_ident_lookup_applies_case(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_batch_ident_lookup_applies_case(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
 
@@ -3632,8 +3632,8 @@ pub mod tests {
     /// After populating the cache with a specific case, subsequent lookups with
     /// the *same* case hit without a DB call. Different-case lookups miss the
     /// ident-cache, go to DB, and populate a separate ident-cache entry.
-    #[sqlx::test]
-    async fn test_canonical_lookup_hits_cache_after_creation(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_canonical_lookup_hits_cache_after_creation(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
 
@@ -3683,8 +3683,8 @@ pub mod tests {
     /// Reads through a transaction that may write leave the shared namespace caches cold: a
     /// transaction can observe its own uncommitted writes. The contrast assertion proves the
     /// cache is enabled.
-    #[sqlx::test]
-    async fn write_transaction_reads_do_not_warm_shared_cache(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn write_transaction_reads_do_not_warm_shared_cache(pool: pgdb::PgPool) {
         use lakekeeper::service::namespace_cache::{IDENT_TO_ID_CACHE, NAMESPACE_CACHE};
 
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
@@ -3753,8 +3753,8 @@ pub mod tests {
 
     /// Reads through a read transaction see only committed data, so each of them warms the
     /// shared namespace caches.
-    #[sqlx::test]
-    async fn read_transaction_reads_warm_shared_cache(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn read_transaction_reads_warm_shared_cache(pool: pgdb::PgPool) {
         use lakekeeper::service::namespace_cache::{IDENT_TO_ID_CACHE, NAMESPACE_CACHE};
 
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
@@ -3847,8 +3847,8 @@ pub mod tests {
     /// A transaction that changed a cached namespace and reads it again, through the
     /// version-conflict refetch of the multi-get or a stale minimum version, leaves the
     /// cached entry as it was: the change may still roll back.
-    #[sqlx::test]
-    async fn rereads_in_a_transaction_keep_the_cached_namespace(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn rereads_in_a_transaction_keep_the_cached_namespace(pool: pgdb::PgPool) {
         use lakekeeper::service::namespace_cache::NAMESPACE_CACHE;
 
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
@@ -3872,7 +3872,7 @@ pub mod tests {
             .await
             .unwrap();
         // A rename, as a move writes it: the parent and the paths beneath it.
-        sqlx::query(
+        pgdb::query(
             "UPDATE namespace SET namespace_name = ARRAY['renamed'] || namespace_name[2:]
              WHERE namespace_id = ANY($1)",
         )
@@ -3907,8 +3907,8 @@ pub mod tests {
     /// Every namespace write records the cache keys it changes: the namespace, and the path a
     /// move left. A drop records only its root, also when it drops children; a move to the
     /// current path records nothing.
-    #[sqlx::test]
-    async fn namespace_writes_record_their_cache_keys(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn namespace_writes_record_their_cache_keys(pool: pgdb::PgPool) {
         use lakekeeper::service::cache_invalidation::CacheKey;
 
         use crate::test_utils::{change, committed_changes};
@@ -4014,8 +4014,8 @@ pub mod tests {
     /// stored spelling: the namespace cache compares a child's path minus its leaf against its
     /// parent's ident byte-wise, and a mismatch makes every later lookup of that row — and of its
     /// whole subtree — miss the cache, reload the same bytes and fail identically.
-    #[sqlx::test]
-    async fn test_create_namespace_canonicalises_parent_casing(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_create_namespace_canonicalises_parent_casing(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
 
@@ -4080,8 +4080,8 @@ pub mod tests {
     /// Discriminates against a fix that only canonicalises the immediate parent segment — which a
     /// depth-2 test would pass. Every ancestor segment comes from the parent row, and the parent
     /// row's own prefix is canonical by induction.
-    #[sqlx::test]
-    async fn test_create_namespace_canonicalises_every_ancestor_segment(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_create_namespace_canonicalises_every_ancestor_segment(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
 
@@ -4112,8 +4112,8 @@ pub mod tests {
 
     /// The `None` arm: at the warehouse root there is no parent row to take a spelling from, so the
     /// caller's casing is the stored casing. Guards against over-canonicalisation.
-    #[sqlx::test]
-    async fn test_create_namespace_at_warehouse_root_keeps_callers_casing(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_create_namespace_at_warehouse_root_keeps_callers_casing(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
 
@@ -4129,8 +4129,8 @@ pub mod tests {
 
     /// Canonicalising the prefix must not change collision behaviour: the unique index is over the
     /// whole array under the case-insensitive collation, so a case-variant path still collides.
-    #[sqlx::test]
-    async fn test_create_namespace_rejects_case_variant_prefix_collision(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_create_namespace_rejects_case_variant_prefix_collision(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
 
@@ -4165,8 +4165,8 @@ pub mod tests {
     /// Runs the migration's own statement via `include_str!` so the SQL stays single-sourced.
     /// `#[sqlx::test]` applies migrations before the body, so the drift has to be created after —
     /// which also means this exercises the re-run path, and the statement is idempotent.
-    #[sqlx::test]
-    async fn test_repair_namespace_path_casing_canonicalises_existing_rows(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_repair_namespace_path_casing_canonicalises_existing_rows(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
 
@@ -4184,7 +4184,7 @@ pub mod tests {
             vec!["orphan", "x"],
         ]) {
             let path: Vec<String> = path.iter().map(ToString::to_string).collect();
-            sqlx::query!(
+            pgdb::query!(
                 r#"
                 INSERT INTO namespace (warehouse_id, namespace_id, namespace_name, namespace_properties)
                 VALUES ($1, $2, $3, '{}'::jsonb)
@@ -4252,7 +4252,7 @@ pub mod tests {
         // A case-only rewrite does not fire `set_updated_at_and_increment_version`, so replicas are
         // not forced to re-read rows that could never have been cached anyway.
         let (version, updated_at): (i64, Option<chrono::DateTime<chrono::Utc>>) =
-            sqlx::query_as("SELECT version, updated_at FROM namespace WHERE namespace_id = $1")
+            pgdb::query_as("SELECT version, updated_at FROM namespace WHERE namespace_id = $1")
                 .bind(*ids[2])
                 .fetch_one(&pool)
                 .await
@@ -4317,8 +4317,8 @@ pub mod tests {
 
     /// Read a namespace's canonical stored path straight from the table, bypassing
     /// every cache — the assertions must observe the DB, not a memoised view.
-    async fn stored_path(pool: &sqlx::PgPool, namespace_id: NamespaceId) -> Vec<String> {
-        sqlx::query_scalar!(
+    async fn stored_path(pool: &pgdb::PgPool, namespace_id: NamespaceId) -> Vec<String> {
+        pgdb::query_scalar!(
             r#"SELECT namespace_name FROM namespace WHERE namespace_id = $1"#,
             *namespace_id
         )
@@ -4327,8 +4327,8 @@ pub mod tests {
         .unwrap()
     }
 
-    #[sqlx::test]
-    async fn test_move_namespace_to_warehouse_root(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_move_namespace_to_warehouse_root(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
 
@@ -4362,8 +4362,8 @@ pub mod tests {
         );
     }
 
-    #[sqlx::test]
-    async fn test_move_namespace_under_new_parent(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_move_namespace_under_new_parent(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
 
@@ -4403,8 +4403,8 @@ pub mod tests {
         assert!(moved.changed_parent());
     }
 
-    #[sqlx::test]
-    async fn test_move_namespace_renames_in_place(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_move_namespace_renames_in_place(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
 
@@ -4450,8 +4450,8 @@ pub mod tests {
         );
     }
 
-    #[sqlx::test]
-    async fn test_move_namespace_case_only_rename(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_move_namespace_case_only_rename(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
 
@@ -4495,8 +4495,8 @@ pub mod tests {
     /// parent's stored spelling: the namespace cache's `is_parent_ident` compares a child's
     /// path minus its leaf against the parent's ident byte-wise, and a mismatch turns every
     /// later by-id lookup of that namespace into a cache miss plus an eviction.
-    #[sqlx::test]
-    async fn test_move_namespace_canonicalises_parent_casing(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_move_namespace_canonicalises_parent_casing(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
 
@@ -4559,8 +4559,8 @@ pub mod tests {
     ///
     /// Contrast `test_move_namespace_case_only_rename`: a case-only difference in the *leaf* is a
     /// real rename, because the leaf is the name itself.
-    #[sqlx::test]
-    async fn test_move_namespace_ancestor_case_only_destination_is_noop(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_move_namespace_ancestor_case_only_destination_is_noop(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
 
@@ -4621,11 +4621,11 @@ pub mod tests {
     /// The probe table copies its column type *and collation* from the real `namespace` table with
     /// `CREATE TABLE AS ... LIMIT 0`, so it tracks the migration instead of restating it. All
     /// queries run on one connection because a temp table belongs to its connection.
-    #[sqlx::test]
-    async fn test_namespace_path_comparison_is_no_looser_than_the_collation(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_namespace_path_comparison_is_no_looser_than_the_collation(pool: pgdb::PgPool) {
         let mut conn = pool.acquire().await.unwrap();
 
-        sqlx::query(
+        pgdb::query(
             "CREATE TEMP TABLE collation_probe AS
              SELECT 0::int AS i, namespace_name AS a, namespace_name AS b
              FROM namespace LIMIT 0",
@@ -4653,7 +4653,7 @@ pub mod tests {
         ];
 
         for (i, (left, right)) in pairs.iter().enumerate() {
-            sqlx::query("INSERT INTO collation_probe (i, a, b) VALUES ($1, $2, $3)")
+            pgdb::query("INSERT INTO collation_probe (i, a, b) VALUES ($1, $2, $3)")
                 .bind(i32::try_from(i).unwrap())
                 .bind(left)
                 .bind(right)
@@ -4663,7 +4663,7 @@ pub mod tests {
         }
 
         let collation: Vec<(i32, bool)> =
-            sqlx::query_as("SELECT i, (a = b) FROM collation_probe ORDER BY i")
+            pgdb::query_as("SELECT i, (a = b) FROM collation_probe ORDER BY i")
                 .fetch_all(&mut *conn)
                 .await
                 .unwrap();
@@ -4687,11 +4687,11 @@ pub mod tests {
 
     /// Helper: the id of a namespace by its exact stored path.
     async fn get_namespace_ident(
-        pool: &sqlx::PgPool,
+        pool: &pgdb::PgPool,
         warehouse_id: WarehouseId,
         ns: &NamespaceIdent,
     ) -> uuid::Uuid {
-        sqlx::query_scalar!(
+        pgdb::query_scalar!(
             r#"SELECT namespace_id FROM namespace WHERE warehouse_id = $1 AND namespace_name = $2"#,
             *warehouse_id,
             &ns.as_ref()[..],
@@ -4701,8 +4701,8 @@ pub mod tests {
         .unwrap()
     }
 
-    #[sqlx::test]
-    async fn test_move_namespace_has_children_probe_adversarial_names(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_move_namespace_has_children_probe_adversarial_names(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
 
@@ -4775,8 +4775,8 @@ pub mod tests {
         );
     }
 
-    #[sqlx::test]
-    async fn test_move_namespace_to_current_path_is_noop(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_move_namespace_to_current_path_is_noop(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
 
@@ -4816,8 +4816,8 @@ pub mod tests {
         assert!(!moved.changed_parent());
     }
 
-    #[sqlx::test]
-    async fn test_move_namespace_noop_succeeds_even_with_children(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_move_namespace_noop_succeeds_even_with_children(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
 
@@ -4844,8 +4844,8 @@ pub mod tests {
         .unwrap();
     }
 
-    #[sqlx::test]
-    async fn test_move_namespace_rejects_existing_destination(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_move_namespace_rejects_existing_destination(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
 
@@ -4873,8 +4873,8 @@ pub mod tests {
         );
     }
 
-    #[sqlx::test]
-    async fn test_move_namespace_rejects_existing_destination_different_case(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_move_namespace_rejects_existing_destination_different_case(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
 
@@ -4898,8 +4898,8 @@ pub mod tests {
         );
     }
 
-    #[sqlx::test]
-    async fn test_move_namespace_rejects_namespace_with_children(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_move_namespace_rejects_namespace_with_children(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
 
@@ -4929,8 +4929,8 @@ pub mod tests {
         );
     }
 
-    #[sqlx::test]
-    async fn test_move_namespace_rejects_namespace_with_grandchildren_only(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_move_namespace_rejects_namespace_with_grandchildren_only(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
 
@@ -4951,7 +4951,7 @@ pub mod tests {
         // it. This is exactly why the guard tests for *any* descendant rather than direct
         // children only: with a direct-children-only predicate, `root` would move here and
         // silently strand `root.mid.leaf` under a path that no longer resolves.
-        sqlx::query!(
+        pgdb::query!(
             r#"DELETE FROM namespace WHERE namespace_id = $1"#,
             *mid.namespace_id()
         )
@@ -4975,8 +4975,8 @@ pub mod tests {
         );
     }
 
-    #[sqlx::test]
-    async fn test_move_namespace_rejects_protected_without_force(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_move_namespace_rejects_protected_without_force(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
 
@@ -5011,8 +5011,8 @@ pub mod tests {
         );
     }
 
-    #[sqlx::test]
-    async fn test_move_namespace_force_moves_protected(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_move_namespace_force_moves_protected(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
 
@@ -5048,8 +5048,8 @@ pub mod tests {
         );
     }
 
-    #[sqlx::test]
-    async fn test_move_namespace_rejects_missing_destination_parent(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_move_namespace_rejects_missing_destination_parent(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
 
@@ -5071,8 +5071,8 @@ pub mod tests {
         );
     }
 
-    #[sqlx::test]
-    async fn test_move_namespace_rejects_move_into_self(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_move_namespace_rejects_move_into_self(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
 
@@ -5097,8 +5097,8 @@ pub mod tests {
         );
     }
 
-    #[sqlx::test]
-    async fn test_move_namespace_unknown_namespace(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_move_namespace_unknown_namespace(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
 
@@ -5118,8 +5118,8 @@ pub mod tests {
         );
     }
 
-    #[sqlx::test]
-    async fn test_move_namespace_cascades_tabular_namespace_name(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_move_namespace_cascades_tabular_namespace_name(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
 
@@ -5152,7 +5152,7 @@ pub mod tests {
         // `tabular.tabular_namespace_name` is a denormalised copy of the namespace path
         // with an ON UPDATE CASCADE foreign key, so the single UPDATE above must have
         // repaired every contained tabular.
-        let cascaded = sqlx::query_scalar!(
+        let cascaded = pgdb::query_scalar!(
             r#"SELECT tabular_namespace_name FROM tabular WHERE tabular_id = $1"#,
             *table.table_id
         )

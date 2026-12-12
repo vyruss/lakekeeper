@@ -106,7 +106,7 @@ impl ResourceType {
 /// Mirrors [`UserOrRoleId`]'s variants without their ids, so a stored row can name
 /// its principal kind independently of which id column carries it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "sqlx-postgres", derive(sqlx::Type))]
+#[cfg_attr(feature = "sqlx-postgres", derive(pgdb::Type))]
 #[cfg_attr(
     feature = "sqlx-postgres",
     sqlx(type_name = "grant_principal_type", rename_all = "snake_case")

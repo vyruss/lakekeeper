@@ -317,7 +317,7 @@ pub struct TagAttachmentFilter {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "open-api", derive(utoipa::ToSchema))]
 #[serde(rename_all = "kebab-case")]
-#[cfg_attr(feature = "sqlx-postgres", derive(sqlx::Type))]
+#[cfg_attr(feature = "sqlx-postgres", derive(pgdb::Type))]
 #[cfg_attr(
     feature = "sqlx-postgres",
     sqlx(type_name = "tag_source", rename_all = "snake_case")
@@ -331,7 +331,7 @@ pub enum TagSource {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "open-api", derive(utoipa::ToSchema))]
 #[serde(rename_all = "kebab-case")]
-#[cfg_attr(feature = "sqlx-postgres", derive(sqlx::Type))]
+#[cfg_attr(feature = "sqlx-postgres", derive(pgdb::Type))]
 #[cfg_attr(
     feature = "sqlx-postgres",
     sqlx(type_name = "tag_value_kind", rename_all = "snake_case")

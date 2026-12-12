@@ -70,15 +70,15 @@ pub enum PgSslMode {
     VerifyFull,
 }
 
-impl From<PgSslMode> for sqlx::postgres::PgSslMode {
+impl From<PgSslMode> for pgdb::postgres::PgSslMode {
     fn from(value: PgSslMode) -> Self {
         match value {
-            PgSslMode::Disable => sqlx::postgres::PgSslMode::Disable,
-            PgSslMode::Allow => sqlx::postgres::PgSslMode::Allow,
-            PgSslMode::Prefer => sqlx::postgres::PgSslMode::Prefer,
-            PgSslMode::Require => sqlx::postgres::PgSslMode::Require,
-            PgSslMode::VerifyCa => sqlx::postgres::PgSslMode::VerifyCa,
-            PgSslMode::VerifyFull => sqlx::postgres::PgSslMode::VerifyFull,
+            PgSslMode::Disable => pgdb::postgres::PgSslMode::Disable,
+            PgSslMode::Allow => pgdb::postgres::PgSslMode::Allow,
+            PgSslMode::Prefer => pgdb::postgres::PgSslMode::Prefer,
+            PgSslMode::Require => pgdb::postgres::PgSslMode::Require,
+            PgSslMode::VerifyCa => pgdb::postgres::PgSslMode::VerifyCa,
+            PgSslMode::VerifyFull => pgdb::postgres::PgSslMode::VerifyFull,
         }
     }
 }

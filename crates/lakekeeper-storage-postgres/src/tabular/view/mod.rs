@@ -18,8 +18,8 @@ use lakekeeper::{
 };
 use lakekeeper_io::Location;
 pub(crate) use load::load_view;
+use pgdb::{Postgres, Transaction};
 use serde::Deserialize;
-use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::{
@@ -61,7 +61,7 @@ pub(crate) async fn create_view(
             .into());
     };
 
-    let view_id = sqlx::query_scalar!(
+    let view_id = pgdb::query_scalar!(
         r#"
         INSERT INTO view (warehouse_id, view_id, view_format_version)
         VALUES ($1, $2, $3)
@@ -114,7 +114,7 @@ pub(crate) async fn commit_existing_view(
     // This is a deliberate pessimistic lock, held through the sub-metadata
     // writes below; the lock must precede those writes to keep lost updates
     // impossible.
-    let current_metadata_location: Option<String> = sqlx::query_scalar!(
+    let current_metadata_location: Option<String> = pgdb::query_scalar!(
         r#"
         SELECT metadata_location
         FROM tabular
@@ -146,7 +146,7 @@ pub(crate) async fn commit_existing_view(
     // We hold the row lock — this UPDATE always matches the one row above.
     // Properties aren't read back from the DB here — `finalize_view_info`
     // overlays them from the in-memory `ViewMetadata` after this returns.
-    let row = sqlx::query_as!(
+    let row = pgdb::query_as!(
         super::TabularRowCore,
         r#"
         WITH updated AS (
@@ -273,7 +273,7 @@ async fn clear_view_metadata(
     view_id: Uuid,
     transaction: &mut Transaction<'_, Postgres>,
 ) -> Result<(), CatalogBackendError> {
-    sqlx::query!(
+    pgdb::query!(
         r#"
         DELETE FROM view_properties
         WHERE warehouse_id = $1 AND view_id = $2
@@ -288,7 +288,7 @@ async fn clear_view_metadata(
             .append_detail("Error clearing view properties before commit.")
     })?;
 
-    sqlx::query!(
+    pgdb::query!(
         r#"DELETE FROM view_version WHERE warehouse_id = $1 AND view_id = $2"#,
         *warehouse_id,
         view_id,
@@ -322,7 +322,7 @@ async fn batch_insert_view_version_log(
                 .map_err(|e| ConversionError::new("view_version_log.timestamp", e))?,
         );
     }
-    sqlx::query!(
+    pgdb::query!(
         r#"
         INSERT INTO view_version_log (warehouse_id, view_id, version_id, timestamp)
         SELECT $1, $2, u.version_id, u.timestamp
@@ -352,7 +352,7 @@ async fn set_view_properties(
         .iter()
         .map(|(k, v)| (k.clone(), v.clone()))
         .unzip();
-    sqlx::query!(
+    pgdb::query!(
         r#"INSERT INTO view_properties (warehouse_id, view_id, key, value)
            SELECT $1, $2, u.* FROM UNNEST($3::text[], $4::text[]) u
               ON CONFLICT (warehouse_id, view_id, key)
@@ -382,7 +382,7 @@ async fn sync_view_schemas(
     metadata: &ViewMetadata,
     transaction: &mut Transaction<'_, Postgres>,
 ) -> Result<(), CreateViewError> {
-    let existing: Vec<i32> = sqlx::query_scalar!(
+    let existing: Vec<i32> = pgdb::query_scalar!(
         r#"SELECT schema_id FROM view_schema WHERE warehouse_id = $1 AND view_id = $2"#,
         *warehouse_id,
         view_id,
@@ -402,7 +402,7 @@ async fn sync_view_schemas(
         if existing.contains(&s.schema_id()) {
             continue;
         }
-        sqlx::query!(
+        pgdb::query!(
             r#"INSERT INTO view_schema (warehouse_id, view_id, schema_id)
                VALUES ($1, $2, $3)"#,
             *warehouse_id,
@@ -422,7 +422,7 @@ async fn sync_view_schemas(
     // GC statement trigger with a populated transition table), then the anchor.
     let to_remove: Vec<i32> = existing.difference(&desired).copied().collect();
     if !to_remove.is_empty() {
-        sqlx::query!(
+        pgdb::query!(
             r#"DELETE FROM schema_field
                WHERE warehouse_id = $1 AND tabular_id = $2 AND schema_id = ANY($3::INT[])"#,
             *warehouse_id,
@@ -432,7 +432,7 @@ async fn sync_view_schemas(
         .execute(&mut **transaction)
         .await
         .map_err(super::super::dbutils::DBErrorHandler::into_catalog_backend_error)?;
-        sqlx::query!(
+        pgdb::query!(
             r#"DELETE FROM view_schema
                WHERE warehouse_id = $1 AND view_id = $2 AND schema_id = ANY($3::INT[])"#,
             *warehouse_id,
@@ -461,7 +461,7 @@ async fn resolve_namespace_paths(
     // Pass each path as a JSON-encoded text array, then decode back to
     // `text[]` server-side — postgres doesn't accept ragged `text[][]`.
     let path_jsons: Vec<serde_json::Value> = paths.iter().map(|p| serde_json::json!(p)).collect();
-    let rows = sqlx::query!(
+    let rows = pgdb::query!(
         r#"
         WITH requested AS (
             SELECT ARRAY(SELECT jsonb_array_elements_text(r))::text[] AS namespace_name
@@ -539,7 +539,7 @@ async fn batch_insert_view_versions<'a>(
         );
     }
 
-    sqlx::query!(
+    pgdb::query!(
         r#"
         INSERT INTO view_version (
             warehouse_id, view_id, version_id, schema_id, timestamp,
@@ -574,7 +574,7 @@ async fn set_current_view_metadata_version(
     version_id: ViewVersionId,
     transaction: &mut Transaction<'_, Postgres>,
 ) -> Result<(), CatalogBackendError> {
-    sqlx::query!(
+    pgdb::query!(
         r#"
         INSERT INTO current_view_metadata_version (warehouse_id, view_id, version_id)
         VALUES ($1, $2, $3)
@@ -623,7 +623,7 @@ async fn batch_insert_view_representations<'a>(
 
     // `view_representation_type` has a single variant (`sql`) — hardcode the
     // cast rather than threading a typed enum array through the bind layer.
-    sqlx::query!(
+    pgdb::query!(
         r#"
         INSERT INTO view_representation (
             warehouse_id, view_id, view_version_id, typ, sql, dialect
@@ -647,13 +647,13 @@ async fn batch_insert_view_representations<'a>(
     Ok(())
 }
 
-#[derive(Debug, sqlx::Type)]
+#[derive(Debug, pgdb::Type)]
 #[sqlx(type_name = "view_format_version", rename_all = "kebab-case")]
 pub(crate) enum ViewFormatVersion {
     V1,
 }
 
-#[derive(sqlx::Type, Debug, Deserialize)]
+#[derive(pgdb::Type, Debug, Deserialize)]
 #[sqlx(type_name = "view_representation_type", rename_all = "kebab-case")]
 #[serde(rename_all = "kebab-case")]
 pub(crate) enum ViewRepresentationType {
@@ -689,8 +689,8 @@ pub mod tests {
         },
     };
     use lakekeeper_io::Location;
+    use pgdb::PgPool;
     use serde_json::json;
-    use sqlx::PgPool;
     use uuid::Uuid;
 
     use crate::{
@@ -794,8 +794,8 @@ pub mod tests {
  )).unwrap()
     }
 
-    #[sqlx::test]
-    async fn create_view(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn create_view(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
         let namespace = NamespaceIdent::from_vec(vec!["my_namespace".to_string()]).unwrap();
@@ -920,13 +920,13 @@ pub mod tests {
     /// A view whose current-version schema lost its `schema_field` rows (anchors intact) must fail
     /// loud on load rather than serve a truncated/empty current schema. Only the current schema is
     /// guarded — legitimately zero-column historical schemas still load (seeded empty).
-    #[sqlx::test]
-    async fn load_view_fails_loud_when_current_schema_rows_missing(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn load_view_fails_loud_when_current_schema_rows_missing(pool: pgdb::PgPool) {
         let (_state, created_meta, warehouse_id, _, _, _, _) = prepare_view(pool.clone()).await;
         let view_uuid = created_meta.uuid();
 
         // Simulate lost field rows: delete every schema_field row for the view (anchors remain).
-        sqlx::query("DELETE FROM schema_field WHERE warehouse_id = $1 AND tabular_id = $2")
+        pgdb::query("DELETE FROM schema_field WHERE warehouse_id = $1 AND tabular_id = $2")
             .bind(*warehouse_id)
             .bind(view_uuid)
             .execute(&pool)
@@ -943,10 +943,10 @@ pub mod tests {
         );
     }
 
-    #[sqlx::test]
-    async fn drop_view_unconditionally(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn drop_view_unconditionally(pool: pgdb::PgPool) {
         let (state, created_meta, warehouse_id, _, _, _, _) = prepare_view(pool).await;
-        let mut tx: sqlx::Transaction<'_, sqlx::Postgres> =
+        let mut tx: pgdb::Transaction<'_, pgdb::Postgres> =
             state.write_pool().begin().await.unwrap();
         super::super::drop_tabular(
             warehouse_id,
@@ -971,8 +971,8 @@ pub mod tests {
         );
     }
 
-    #[sqlx::test]
-    async fn drop_view_correct_location(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn drop_view_correct_location(pool: pgdb::PgPool) {
         let (state, created_meta, warehouse_id, _, _, metadata_location, _) =
             prepare_view(pool).await;
         let mut tx = state.write_pool().begin().await.unwrap();
@@ -998,8 +998,8 @@ pub mod tests {
         );
     }
 
-    #[sqlx::test]
-    async fn test_drop_view_metadata_mismatch(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_drop_view_metadata_mismatch(pool: pgdb::PgPool) {
         let (state, created_meta, warehouse_id, _, _, _, _) = prepare_view(pool).await;
         let mut tx = state.write_pool().begin().await.unwrap();
         let err = super::super::drop_tabular(
@@ -1016,8 +1016,8 @@ pub mod tests {
         assert!(matches!(err, DropTabularError::ConcurrentUpdateError(_)));
     }
 
-    #[sqlx::test]
-    async fn soft_drop_view(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn soft_drop_view(pool: pgdb::PgPool) {
         let (state, created_meta, warehouse_id, _, _, _, project_id) = prepare_view(pool).await;
         let mut tx = state.write_pool().begin().await.unwrap();
 
@@ -1075,8 +1075,8 @@ pub mod tests {
         tx.commit().await.unwrap();
     }
 
-    #[sqlx::test]
-    async fn view_exists(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn view_exists(pool: pgdb::PgPool) {
         let (state, _created_meta, warehouse_id, namespace, name, _, _) = prepare_view(pool).await;
         let view_ident = TableIdent {
             namespace: namespace.clone(),
@@ -1109,8 +1109,8 @@ pub mod tests {
         assert_eq!(non_exists.len(), 0);
     }
 
-    #[sqlx::test]
-    async fn drop_view_not_existing(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn drop_view_not_existing(pool: pgdb::PgPool) {
         let (state, _, warehouse_id, _, _, _, _) = prepare_view(pool).await;
         let mut tx = state.write_pool().begin().await.unwrap();
         let e = super::super::drop_tabular(
@@ -1126,8 +1126,8 @@ pub mod tests {
         assert!(matches!(e, DropTabularError::TabularNotFound(_)));
     }
 
-    #[sqlx::test]
-    async fn test_view_case_insensitive_lookup(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_view_case_insensitive_lookup(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
         let namespace = NamespaceIdent::from_vec(vec!["my_namespace".to_string()]).unwrap();
@@ -1197,7 +1197,7 @@ pub mod tests {
         assert!(matches!(err, CreateViewError::TabularAlreadyExists(_)));
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn commit_existing_view_detects_stale_previous_metadata_location(pool: PgPool) {
         let (state, metadata, warehouse_id, namespace, _, metadata_location, _) =
             prepare_view(pool).await;
@@ -1237,7 +1237,7 @@ pub mod tests {
         );
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn commit_existing_view_returns_tabular_not_found_when_view_absent(pool: PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
@@ -1283,7 +1283,7 @@ pub mod tests {
         );
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn commit_existing_view_rejects_colliding_location(pool: PgPool) {
         // First view at the location used by `prepare_view`
         // (`s3://my_bucket/my_table/metadata/bar`).
@@ -1343,7 +1343,7 @@ pub mod tests {
         );
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn commit_existing_view_cleans_old_sub_metadata(pool: PgPool) {
         // Asserts the version-family cascade works end-to-end (a weakened CASCADE off view_version
         // would make the second populate hit a PK collision) and that the persisted schema set
@@ -1387,12 +1387,12 @@ pub mod tests {
         tx.commit().await.unwrap();
 
         let schema_count: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM view_schema WHERE view_id = $1")
+            pgdb::query_scalar("SELECT COUNT(*) FROM view_schema WHERE view_id = $1")
                 .bind(view_uuid)
                 .fetch_one(&state.read_pool())
                 .await
                 .unwrap();
-        let schema_ids: Vec<i32> = sqlx::query_scalar(
+        let schema_ids: Vec<i32> = pgdb::query_scalar(
             "SELECT schema_id FROM view_schema WHERE view_id = $1 ORDER BY schema_id",
         )
         .bind(view_uuid)
@@ -1400,13 +1400,13 @@ pub mod tests {
         .await
         .unwrap();
         let version_count: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM view_version WHERE view_id = $1")
+            pgdb::query_scalar("SELECT COUNT(*) FROM view_version WHERE view_id = $1")
                 .bind(view_uuid)
                 .fetch_one(&state.read_pool())
                 .await
                 .unwrap();
         let rep_count: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM view_representation WHERE view_id = $1")
+            pgdb::query_scalar("SELECT COUNT(*) FROM view_representation WHERE view_id = $1")
                 .bind(view_uuid)
                 .fetch_one(&state.read_pool())
                 .await
@@ -1547,7 +1547,7 @@ pub mod tests {
 
     /// Create a view with a non-trivial schema (nested struct + list), load it,
     /// and assert the loaded `ViewMetadata.schemas` equals the input exactly.
-    #[sqlx::test]
+    #[pgdb::test]
     async fn normalized_create_load_roundtrip(pool: PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
@@ -1638,7 +1638,7 @@ pub mod tests {
     /// Create a view with schema A (field_ids {1,2,3}); commit NEW metadata that
     /// retains A and adds schema B (field_id 4). Assert tabular_field exactly
     /// equals {1,2,3,4} and both schema versions assemble correctly.
-    #[sqlx::test]
+    #[pgdb::test]
     async fn normalized_commit_adds_schema_stable_spine(pool: PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
@@ -1672,7 +1672,7 @@ pub mod tests {
         tx.commit().await.unwrap();
 
         // After create: tabular_field should have exactly {1,2,3}
-        let mut ids: Vec<i32> = sqlx::query_scalar(
+        let mut ids: Vec<i32> = pgdb::query_scalar(
             "SELECT field_id FROM tabular_field WHERE warehouse_id=$1 AND tabular_id=$2 ORDER BY field_id",
         )
         .bind(*warehouse_id)
@@ -1709,7 +1709,7 @@ pub mod tests {
         tx.commit().await.unwrap();
 
         // tabular_field must be exactly {1,2,3,4} — field 4 added, {1,2,3} survived.
-        ids = sqlx::query_scalar(
+        ids = pgdb::query_scalar(
             "SELECT field_id FROM tabular_field WHERE warehouse_id=$1 AND tabular_id=$2 ORDER BY field_id",
         )
         .bind(*warehouse_id)
@@ -1763,7 +1763,7 @@ pub mod tests {
     /// Commit that drops a schema: GC reaps tabular_field for removed fields.
     /// Create view with schemas {A(fields 1,2), B(fields 1,3)}. Commit retaining
     /// only A. Assert tabular_field == {1,2} and schema_field for B is gone.
-    #[sqlx::test]
+    #[pgdb::test]
     async fn normalized_commit_drops_schema_gc(pool: PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
@@ -1798,7 +1798,7 @@ pub mod tests {
         tx.commit().await.unwrap();
 
         // After create: tabular_field == {1,2,3} (field 1 shared, 2 in A only, 3 in B only).
-        let mut ids: Vec<i32> = sqlx::query_scalar(
+        let mut ids: Vec<i32> = pgdb::query_scalar(
             "SELECT field_id FROM tabular_field WHERE warehouse_id=$1 AND tabular_id=$2 ORDER BY field_id",
         )
         .bind(*warehouse_id)
@@ -1831,7 +1831,7 @@ pub mod tests {
         tx.commit().await.unwrap();
 
         // tabular_field must be exactly {1,2} — field 3 reaped by GC.
-        ids = sqlx::query_scalar(
+        ids = pgdb::query_scalar(
             "SELECT field_id FROM tabular_field WHERE warehouse_id=$1 AND tabular_id=$2 ORDER BY field_id",
         )
         .bind(*warehouse_id)
@@ -1846,7 +1846,7 @@ pub mod tests {
         );
 
         // schema_field rows for schema_id=1 (schema B) must be gone.
-        let b_field_count: i64 = sqlx::query_scalar(
+        let b_field_count: i64 = pgdb::query_scalar(
             "SELECT COUNT(*) FROM schema_field WHERE warehouse_id=$1 AND tabular_id=$2 AND schema_id=1",
         )
         .bind(*warehouse_id)

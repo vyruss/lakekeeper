@@ -9,6 +9,10 @@ license = { workspace = true }
 description = "PostgreSQL catalog backend for Lakekeeper"
 keywords = ["iceberg", "rest", "lakekeeper", "postgres"]
 
+[package.metadata.cargo-machete]
+# Referenced only by the code the `pgdb` macros generate, which names `::sqlx`.
+ignored = ["sqlx"]
+
 [lib]
 
 [features]
@@ -44,6 +48,7 @@ lakekeeper-io = { path = "../io", features = [
     "storage-gcs",
 ] }
 metrics = { workspace = true }
+pgdb = { package = "lakekeeper-db", path = "../lakekeeper-db" }
 serde = { workspace = true }
 serde_json = { workspace = true, features = ["preserve_order"] }
 sqlx = { workspace = true, features = [

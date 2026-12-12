@@ -41,6 +41,7 @@ Clippy runs with multiple feature flag combinations — don't just run `cargo cl
 | lakekeeper-authz-openfga | crates/authz-openfga | OpenFGA authorization |
 | lakekeeper-audit-macros | crates/audit-macros | `#[audit_part]` attribute for audit types |
 | lakekeeper-storage-postgres | crates/lakekeeper-storage-postgres | PostgreSQL catalog backend and migrations |
+| lakekeeper-db | crates/lakekeeper-db | Database interface the PostgreSQL backend is written against, imported as `pgdb` |
 | lakekeeper-events-kafka | crates/lakekeeper-events-kafka | Kafka cloud-events publisher |
 | lakekeeper-events-nats | crates/lakekeeper-events-nats | NATS cloud-events publisher |
 | lakekeeper-secrets-kv2 | crates/lakekeeper-secrets-kv2 | Vault KV2 secrets backend |

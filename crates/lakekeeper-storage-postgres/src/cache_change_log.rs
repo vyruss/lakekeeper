@@ -6,9 +6,9 @@ mod retention;
 use std::time::Duration;
 
 use lakekeeper::service::cache_invalidation::{self, ChangeSet};
+use pgdb::{Connection, PgConnection};
 pub(crate) use reader::PostgresCacheChangeLog;
 pub(crate) use retention::prune;
-use sqlx::{Connection, PgConnection};
 
 /// The most keys one change-log row carries. A larger key set is split into several rows.
 const KEYS_PER_ROW: usize = 1000;
@@ -22,7 +22,7 @@ const KEYS_PER_ROW: usize = 1000;
 pub(crate) async fn record_cache_changes(
     change_set: &ChangeSet,
     conn: &mut PgConnection,
-) -> sqlx::Result<()> {
+) -> pgdb::Result<()> {
     if !cache_invalidation::recording_enabled() || change_set.is_empty() {
         return Ok(());
     }
@@ -45,7 +45,7 @@ pub(crate) async fn record_cache_changes(
             keys.extend_from_slice(chunk);
         }
     }
-    sqlx::query!(
+    pgdb::query!(
         r#"INSERT INTO cache_change_log (domain, keys)
         SELECT r.domain, COALESCE(k.keys, '{}')
         FROM unnest($1::text[]) WITH ORDINALITY AS r(domain, row_no)
@@ -70,10 +70,10 @@ pub(crate) async fn record_cache_changes(
 async fn begin_with_timeout(
     conn: &mut PgConnection,
     statement_timeout: Duration,
-) -> sqlx::Result<sqlx::Transaction<'_, sqlx::Postgres>> {
+) -> pgdb::Result<pgdb::Transaction<'_, pgdb::Postgres>> {
     // At least 1 ms: `0` would turn the timeout off. An integer, so safe to format.
     let millis = statement_timeout.as_millis().max(1);
-    conn.begin_with(sqlx::AssertSqlSafe(format!(
+    conn.begin_with(pgdb::AssertSqlSafe(format!(
         "BEGIN; SET LOCAL statement_timeout = '{millis}ms'"
     )))
     .await
@@ -81,7 +81,7 @@ async fn begin_with_timeout(
 
 #[cfg(test)]
 mod test_support {
-    use sqlx::{PgConnection, PgPool};
+    use pgdb::{PgConnection, PgPool};
 
     /// Record one change in its own transaction and return its xid.
     pub(super) async fn record(pool: &PgPool, domain: &str, key: &str) -> u64 {
@@ -92,13 +92,13 @@ mod test_support {
     }
 
     pub(super) async fn record_in(conn: &mut PgConnection, domain: &str, key: &str) -> u64 {
-        sqlx::query("SELECT lakekeeper_record_cache_change($1, ARRAY[$2])")
+        pgdb::query("SELECT lakekeeper_record_cache_change($1, ARRAY[$2])")
             .bind(domain)
             .bind(key)
             .execute(&mut *conn)
             .await
             .unwrap();
-        let xid: String = sqlx::query_scalar("SELECT pg_current_xact_id()::text")
+        let xid: String = pgdb::query_scalar("SELECT pg_current_xact_id()::text")
             .fetch_one(&mut *conn)
             .await
             .unwrap();
@@ -112,14 +112,14 @@ mod tests {
         WarehouseId,
         service::cache_invalidation::{CacheDomain, CacheKey},
     };
-    use sqlx::PgPool;
+    use pgdb::PgPool;
 
     use super::*;
 
     type LogRow = (String, Vec<String>, String);
 
     async fn log_rows(pool: &PgPool) -> Vec<LogRow> {
-        sqlx::query_as("SELECT domain, keys, xid::text FROM cache_change_log ORDER BY id")
+        pgdb::query_as("SELECT domain, keys, xid::text FROM cache_change_log ORDER BY id")
             .fetch_all(pool)
             .await
             .unwrap()
@@ -129,7 +129,7 @@ mod tests {
         CacheKey::Warehouse(WarehouseId::from(uuid::Uuid::from_u128(n)))
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn records_sorted_keys_under_the_current_xid(pool: PgPool) {
         let mut set = ChangeSet::new();
         set.insert(warehouse(2))
@@ -138,7 +138,7 @@ mod tests {
 
         let mut tx = pool.begin().await.unwrap();
         record_cache_changes(&set, &mut tx).await.unwrap();
-        let current: String = sqlx::query_scalar("SELECT pg_current_xact_id()::text")
+        let current: String = pgdb::query_scalar("SELECT pg_current_xact_id()::text")
             .fetch_one(&mut *tx)
             .await
             .unwrap();
@@ -157,7 +157,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn many_keys_are_split_into_rows_of_at_most_1000(pool: PgPool) {
         let mut set = ChangeSet::new();
         for n in 0..2001 {
@@ -176,14 +176,14 @@ mod tests {
         assert_eq!(keys, expected);
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn an_empty_change_set_records_nothing_and_assigns_no_xid(pool: PgPool) {
         let mut tx = pool.begin().await.unwrap();
         record_cache_changes(&ChangeSet::new(), &mut tx)
             .await
             .unwrap();
         let assigned: Option<String> =
-            sqlx::query_scalar("SELECT pg_current_xact_id_if_assigned()::text")
+            pgdb::query_scalar("SELECT pg_current_xact_id_if_assigned()::text")
                 .fetch_one(&mut *tx)
                 .await
                 .unwrap();

@@ -1,6 +1,6 @@
 use futures::{FutureExt, future::BoxFuture};
 use iceberg_ext::catalog::rest::ErrorModel;
-use sqlx::Postgres;
+use pgdb::Postgres;
 use uuid::Uuid;
 
 use crate::migrations::MigrationHook;
@@ -10,7 +10,7 @@ pub(super) struct NormalizeFsLocationHook;
 impl MigrationHook for NormalizeFsLocationHook {
     fn apply<'c>(
         &self,
-        trx: &'c mut sqlx::Transaction<'_, Postgres>,
+        trx: &'c mut pgdb::Transaction<'_, Postgres>,
     ) -> BoxFuture<'c, anyhow::Result<()>> {
         normalize_fs_locations(trx).boxed()
     }
@@ -48,7 +48,7 @@ type Collision = (Uuid, String, Vec<Uuid>);
 /// Runs inside the transaction that spans the whole migration run, so returning an
 /// error rolls every migration back and leaves the catalog on its previous version.
 async fn normalize_fs_locations(
-    transaction: &mut sqlx::Transaction<'_, Postgres>,
+    transaction: &mut pgdb::Transaction<'_, Postgres>,
 ) -> anyhow::Result<()> {
     refuse_collisions_the_trim_would_create(transaction).await?;
     report_existing_collisions(transaction).await?;
@@ -68,7 +68,7 @@ async fn normalize_fs_locations(
 /// undo and nothing in Lakekeeper can arbitrate. Failing rolls the run back and
 /// leaves the catalog on its previous version, where both tabulars still resolve.
 async fn refuse_collisions_the_trim_would_create(
-    transaction: &mut sqlx::Transaction<'_, Postgres>,
+    transaction: &mut pgdb::Transaction<'_, Postgres>,
 ) -> anyhow::Result<()> {
     // `count(DISTINCT fs_location) > 1` is what makes this the trim's doing: the
     // group shares a trimmed location but not a stored one, so the rows only
@@ -111,7 +111,7 @@ async fn refuse_collisions_the_trim_would_create(
 /// commit -- so for two tables nothing refuses anything, and failing the upgrade
 /// over it would strand a catalog on a state the upgrade does not touch.
 async fn report_existing_collisions(
-    transaction: &mut sqlx::Transaction<'_, Postgres>,
+    transaction: &mut pgdb::Transaction<'_, Postgres>,
 ) -> anyhow::Result<()> {
     let shared: Vec<Collision> = fetch_collisions(
         transaction,
@@ -148,9 +148,9 @@ async fn report_existing_collisions(
 /// explicitly. These are rows that predate that, including whatever the
 /// 20250216105917 backfill copied out of the old `location` column verbatim.
 async fn trim_trailing_slashes(
-    transaction: &mut sqlx::Transaction<'_, Postgres>,
+    transaction: &mut pgdb::Transaction<'_, Postgres>,
 ) -> anyhow::Result<u64> {
-    let result = sqlx::query(
+    let result = pgdb::query(
         "UPDATE tabular SET fs_location = rtrim(fs_location, '/') WHERE fs_location LIKE '%/'",
     )
     .execute(&mut **transaction)
@@ -173,7 +173,7 @@ async fn trim_trailing_slashes(
 /// contained tabular carries the containing one among its `$2` candidates, so the
 /// equality half catches it from that side too.
 async fn report_nested_locations(
-    transaction: &mut sqlx::Transaction<'_, Postgres>,
+    transaction: &mut pgdb::Transaction<'_, Postgres>,
 ) -> anyhow::Result<()> {
     let nested = nested_locations(transaction).await?;
     if nested.is_empty() {
@@ -196,9 +196,9 @@ async fn report_nested_locations(
 /// if any stored location still ends in a slash. Validating an already-valid
 /// constraint does nothing, so this is re-runnable.
 async fn validate_no_trailing_slash(
-    transaction: &mut sqlx::Transaction<'_, Postgres>,
+    transaction: &mut pgdb::Transaction<'_, Postgres>,
 ) -> anyhow::Result<()> {
-    sqlx::query("ALTER TABLE tabular VALIDATE CONSTRAINT tabular_fs_location_no_trailing_slash")
+    pgdb::query("ALTER TABLE tabular VALIDATE CONSTRAINT tabular_fs_location_no_trailing_slash")
         .execute(&mut **transaction)
         .await
         .map_err(|e| {
@@ -232,10 +232,10 @@ fn summarize<T>(rows: &[T], describe: impl Fn(&T) -> String) -> String {
 
 /// Runs one of the grouping queries above, which each take the row limit as `$1`.
 async fn fetch_collisions(
-    transaction: &mut sqlx::Transaction<'_, Postgres>,
+    transaction: &mut pgdb::Transaction<'_, Postgres>,
     query: &'static str,
 ) -> anyhow::Result<Vec<Collision>> {
-    sqlx::query_as(query)
+    pgdb::query_as(query)
         .bind(i64::try_from(MAX_REPORTED + 1).unwrap_or(i64::MAX))
         .fetch_all(&mut **transaction)
         .await
@@ -258,9 +258,9 @@ async fn fetch_collisions(
 /// serves it. Unordered and limited on purpose: one tabular sitting at an ancestor
 /// of its whole warehouse pairs with every row in it, and the report names five.
 async fn nested_locations(
-    transaction: &mut sqlx::Transaction<'_, Postgres>,
+    transaction: &mut pgdb::Transaction<'_, Postgres>,
 ) -> anyhow::Result<Vec<(Uuid, String, String)>> {
-    sqlx::query_as(
+    pgdb::query_as(
         r#"
         SELECT o.warehouse_id, o.fs_location, i.fs_location
         FROM tabular o
@@ -291,7 +291,7 @@ mod tests {
     use std::str::FromStr as _;
 
     use lakekeeper_io::Location;
-    use sqlx::PgPool;
+    use pgdb::PgPool;
     use uuid::Uuid;
 
     use super::{MAX_REPORTED, nested_locations, normalize_fs_locations, summarize};
@@ -352,17 +352,17 @@ mod tests {
     /// upgrade: rows that predate the trimming writers, under a constraint that
     /// governs new writes but has not been validated.
     async fn store_location_unchecked(pool: &PgPool, tabular_id: Uuid, location: &str) {
-        sqlx::query("ALTER TABLE tabular DROP CONSTRAINT tabular_fs_location_no_trailing_slash")
+        pgdb::query("ALTER TABLE tabular DROP CONSTRAINT tabular_fs_location_no_trailing_slash")
             .execute(pool)
             .await
             .expect("the migration did not attach the constraint");
-        sqlx::query("UPDATE tabular SET fs_location = $2 WHERE tabular_id = $1")
+        pgdb::query("UPDATE tabular SET fs_location = $2 WHERE tabular_id = $1")
             .bind(tabular_id)
             .bind(location)
             .execute(pool)
             .await
             .unwrap();
-        sqlx::query(
+        pgdb::query(
             "ALTER TABLE tabular ADD CONSTRAINT tabular_fs_location_no_trailing_slash \
              CHECK (fs_location NOT LIKE '%/') NOT VALID",
         )
@@ -372,7 +372,7 @@ mod tests {
     }
 
     /// The hook trims a stored trailing slash and validates the constraint.
-    #[sqlx::test]
+    #[pgdb::test]
     async fn the_hook_trims_a_stored_trailing_slash(pool: PgPool) {
         let (_, ids) = tabulars(&pool, 1).await;
         store_location_unchecked(&pool, ids[0], "bkt/t0/").await;
@@ -381,7 +381,7 @@ mod tests {
         normalize_fs_locations(&mut transaction).await.unwrap();
 
         let stored: String =
-            sqlx::query_scalar("SELECT fs_location FROM tabular WHERE tabular_id = $1")
+            pgdb::query_scalar("SELECT fs_location FROM tabular WHERE tabular_id = $1")
                 .bind(ids[0])
                 .fetch_one(&mut *transaction)
                 .await
@@ -389,7 +389,7 @@ mod tests {
         assert_eq!(stored, "bkt/t0", "the trailing slash was not trimmed");
 
         let validated: bool =
-            sqlx::query_scalar("SELECT convalidated FROM pg_constraint WHERE conname = $1")
+            pgdb::query_scalar("SELECT convalidated FROM pg_constraint WHERE conname = $1")
                 .bind("tabular_fs_location_no_trailing_slash")
                 .fetch_one(&mut *transaction)
                 .await
@@ -399,11 +399,11 @@ mod tests {
 
     /// The constraint governs writes from the moment the migration attaches it,
     /// before the hook has validated it.
-    #[sqlx::test]
+    #[pgdb::test]
     async fn the_attached_constraint_rejects_a_trailing_slash(pool: PgPool) {
         let (_, ids) = tabulars(&pool, 1).await;
 
-        let err = sqlx::query("UPDATE tabular SET fs_location = 'bkt/t0/' WHERE tabular_id = $1")
+        let err = pgdb::query("UPDATE tabular SET fs_location = 'bkt/t0/' WHERE tabular_id = $1")
             .bind(ids[0])
             .execute(&pool)
             .await
@@ -420,7 +420,7 @@ mod tests {
     ///
     /// This is the case the migration itself causes: `bkt/t0` and `bkt/t0/` resolve
     /// to two tabulars today.
-    #[sqlx::test]
+    #[pgdb::test]
     async fn a_trim_that_would_share_a_location_fails_the_migration(pool: PgPool) {
         let (_, ids) = tabulars(&pool, 2).await;
         store_location_unchecked(&pool, ids[1], "bkt/t0/").await;
@@ -436,7 +436,7 @@ mod tests {
         );
 
         let untouched: String =
-            sqlx::query_scalar("SELECT fs_location FROM tabular WHERE tabular_id = $1")
+            pgdb::query_scalar("SELECT fs_location FROM tabular WHERE tabular_id = $1")
                 .bind(ids[1])
                 .fetch_one(&mut *transaction)
                 .await
@@ -452,10 +452,10 @@ mod tests {
     /// Not this migration's doing: they resolve before it and after it. A table's
     /// commit never consults the collision check, so failing the upgrade would
     /// strand a catalog over a state the upgrade does not touch.
-    #[sqlx::test]
+    #[pgdb::test]
     async fn an_existing_shared_location_does_not_fail_the_migration(pool: PgPool) {
         let (_, ids) = tabulars(&pool, 2).await;
-        sqlx::query("UPDATE tabular SET fs_location = 'bkt/t0' WHERE tabular_id = $1")
+        pgdb::query("UPDATE tabular SET fs_location = 'bkt/t0' WHERE tabular_id = $1")
             .bind(ids[1])
             .execute(&pool)
             .await
@@ -469,10 +469,10 @@ mod tests {
 
     /// One location containing another is found and reported, but does not fail the
     /// migration -- moving either tabular resolves it, and both stay readable.
-    #[sqlx::test]
+    #[pgdb::test]
     async fn a_nested_location_is_reported_without_failing_the_migration(pool: PgPool) {
         let (warehouse_id, ids) = tabulars(&pool, 2).await;
-        sqlx::query("UPDATE tabular SET fs_location = 'bkt/t0/inner' WHERE tabular_id = $1")
+        pgdb::query("UPDATE tabular SET fs_location = 'bkt/t0/inner' WHERE tabular_id = $1")
             .bind(ids[1])
             .execute(&pool)
             .await
@@ -501,7 +501,7 @@ mod tests {
     ///
     /// Both directions in one test: asserting only the empty case would be
     /// satisfied by a detector that finds nothing at all.
-    #[sqlx::test]
+    #[pgdb::test]
     async fn a_backslash_is_not_read_as_an_escape(pool: PgPool) {
         let (warehouse_id, ids) = tabulars(&pool, 3).await;
         for (id, location) in [
@@ -509,7 +509,7 @@ mod tests {
             (ids[1], "bkt/wdir/unrelated"),
             (ids[2], r"bkt/w\dir/genuinely-nested"),
         ] {
-            sqlx::query("UPDATE tabular SET fs_location = $2 WHERE tabular_id = $1")
+            pgdb::query("UPDATE tabular SET fs_location = $2 WHERE tabular_id = $1")
                 .bind(id)
                 .bind(location)
                 .execute(&pool)

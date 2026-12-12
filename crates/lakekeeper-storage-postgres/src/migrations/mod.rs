@@ -17,8 +17,8 @@ use lakekeeper::service::{
 /// paths, so the extension crate must still depend on `sqlx` directly to
 /// invoke `sqlx::migrate!("./migrations")`. `SqlxMigrator` only saves an
 /// import line, not a Cargo dependency.
-pub use sqlx::migrate::Migrator as SqlxMigrator;
-use sqlx::{
+pub use pgdb::migrate::Migrator as SqlxMigrator;
+use pgdb::{
     AssertSqlSafe, Error, Executor, Postgres,
     migrate::{AppliedMigration, Migrate, MigrateError, Migration as SqlxMigration, Migrator},
 };
@@ -184,9 +184,9 @@ pub const NAMESPACE_PATH_CASING_REPAIR_AFTER: i64 = 20_260_812_090_000;
 ///
 /// # Errors
 /// Returns an error if the tracker table cannot be read.
-pub async fn applied_versions(pool: &sqlx::PgPool) -> anyhow::Result<HashSet<i64>> {
+pub async fn applied_versions(pool: &pgdb::PgPool) -> anyhow::Result<HashSet<i64>> {
     // `AssertSqlSafe` as elsewhere in this module: the only interpolation is a crate constant.
-    let exists: bool = sqlx::query_scalar(AssertSqlSafe(format!(
+    let exists: bool = pgdb::query_scalar(AssertSqlSafe(format!(
         "SELECT to_regclass('{CORE_MIGRATIONS_TABLE}') IS NOT NULL"
     )))
     .fetch_one(pool)
@@ -195,7 +195,7 @@ pub async fn applied_versions(pool: &sqlx::PgPool) -> anyhow::Result<HashSet<i64
     if !exists {
         return Ok(HashSet::new());
     }
-    let versions: Vec<i64> = sqlx::query_scalar(AssertSqlSafe(format!(
+    let versions: Vec<i64> = pgdb::query_scalar(AssertSqlSafe(format!(
         "SELECT version FROM {CORE_MIGRATIONS_TABLE} WHERE success"
     )))
     .fetch_all(pool)
@@ -208,14 +208,14 @@ pub async fn applied_versions(pool: &sqlx::PgPool) -> anyhow::Result<HashSet<i64
 ///
 /// # Errors
 /// Returns an error if the migration fails.
-pub async fn migrate_core_only(pool: &sqlx::PgPool) -> anyhow::Result<ServerId> {
+pub async fn migrate_core_only(pool: &pgdb::PgPool) -> anyhow::Result<ServerId> {
     migrate(pool, Vec::new()).await
 }
 
 /// Create `schema` if it is missing, then check that this session resolves to
 /// it.
 async fn ensure_schema(
-    transaction: &mut sqlx::Transaction<'_, Postgres>,
+    transaction: &mut pgdb::Transaction<'_, Postgres>,
     schema: &PgSchema,
 ) -> anyhow::Result<()> {
     // Probe first: `CREATE SCHEMA IF NOT EXISTS` checks CREATE on the database
@@ -231,7 +231,7 @@ async fn ensure_schema(
         );
         // The caller holds the migration advisory lock, so nothing races here.
         // IF NOT EXISTS still covers a schema created outside that lock.
-        sqlx::query(AssertSqlSafe(format!(
+        pgdb::query(AssertSqlSafe(format!(
             r#"CREATE SCHEMA IF NOT EXISTS "{}""#,
             schema.as_str()
         )))
@@ -250,21 +250,21 @@ async fn ensure_schema(
     verify_current_schema(&mut **transaction, schema).await
 }
 
-async fn schema_exists<'e, E>(executor: E, schema: &PgSchema) -> sqlx::Result<bool>
+async fn schema_exists<'e, E>(executor: E, schema: &PgSchema) -> pgdb::Result<bool>
 where
     E: Executor<'e, Database = Postgres>,
 {
-    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = $1)")
+    pgdb::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = $1)")
         .bind(schema.as_str())
         .fetch_one(executor)
         .await
 }
 
-async fn tracker_exists_in_schema<'e, E>(executor: E, schema: &PgSchema) -> sqlx::Result<bool>
+async fn tracker_exists_in_schema<'e, E>(executor: E, schema: &PgSchema) -> pgdb::Result<bool>
 where
     E: Executor<'e, Database = Postgres>,
 {
-    sqlx::query_scalar("SELECT to_regclass(format('%I.%I', $1::text, $2::text)) IS NOT NULL")
+    pgdb::query_scalar("SELECT to_regclass(format('%I.%I', $1::text, $2::text)) IS NOT NULL")
         .bind(schema.as_str())
         .bind(CORE_MIGRATIONS_TABLE)
         .fetch_one(executor)
@@ -287,11 +287,11 @@ where
     }
 }
 
-async fn current_schema<'e, E>(executor: E) -> sqlx::Result<Option<String>>
+async fn current_schema<'e, E>(executor: E) -> pgdb::Result<Option<String>>
 where
     E: Executor<'e, Database = Postgres>,
 {
-    sqlx::query_scalar("SELECT current_schema()::text")
+    pgdb::query_scalar("SELECT current_schema()::text")
         .fetch_one(executor)
         .await
 }
@@ -338,7 +338,7 @@ fn schema_mismatch_reason(schema: &PgSchema, current: Option<&str>) -> String {
 /// # Errors
 /// Returns an error if any migration fails.
 pub async fn migrate(
-    pool: &sqlx::PgPool,
+    pool: &pgdb::PgPool,
     extensions: Vec<ExtensionMigrations>,
 ) -> anyhow::Result<ServerId> {
     migrate_in_schema(pool, extensions, CONFIG.pg_schema.as_ref()).await
@@ -352,7 +352,7 @@ pub async fn migrate(
 /// to run unless the session actually resolves to it. `pool` must carry the
 /// matching `search_path`, which [`crate::with_search_path`] installs.
 async fn migrate_in_schema(
-    pool: &sqlx::PgPool,
+    pool: &pgdb::PgPool,
     mut extensions: Vec<ExtensionMigrations>,
     schema: Option<&PgSchema>,
 ) -> anyhow::Result<ServerId> {
@@ -374,7 +374,7 @@ async fn migrate_in_schema(
         }
     }
 
-    let core_migrator = sqlx::migrate!();
+    let core_migrator = pgdb::migrate!();
     let catalog_state = CatalogState::from_pools(pool.clone(), pool.clone());
     tracing::info!(
         "Core data migration hooks: {:?}",
@@ -393,10 +393,10 @@ async fn migrate_in_schema(
     // The normalized-schema backfill can run minutes on large catalogs. Set a 60-min statement/idle
     // backstop on the migration txn: generous enough never to clip real work, finite enough to bound
     // a hung migration. SET LOCAL is txn-scoped; both are USERSET GUCs, overriding any managed default.
-    sqlx::query("SET LOCAL statement_timeout = '60min'")
+    pgdb::query("SET LOCAL statement_timeout = '60min'")
         .execute(&mut **transaction)
         .await?;
-    sqlx::query("SET LOCAL idle_in_transaction_session_timeout = '60min'")
+    pgdb::query("SET LOCAL idle_in_transaction_session_timeout = '60min'")
         .execute(&mut **transaction)
         .await?;
 
@@ -407,10 +407,10 @@ async fn migrate_in_schema(
     // (sqlx's `transaction.lock()` -> `pg_advisory_lock`) would leak
     // the lock on that path because `pg_advisory_unlock` is rejected
     // with `25P02 in_failed_sql_transaction` on a poisoned transaction.
-    let db_name: String = sqlx::query_scalar("SELECT current_database()")
+    let db_name: String = pgdb::query_scalar("SELECT current_database()")
         .fetch_one(&mut **transaction)
         .await?;
-    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+    pgdb::query("SELECT pg_advisory_xact_lock($1)")
         .bind(migration_lock_id(&db_name))
         .execute(&mut **transaction)
         .await?;
@@ -538,7 +538,7 @@ struct SourceState {
 /// Apply (or skip, or sha-patch) one migration against its source's tracker. Returns
 /// whether it applied the migration.
 async fn apply_migration(
-    transaction: &mut sqlx::Transaction<'_, Postgres>,
+    transaction: &mut pgdb::Transaction<'_, Postgres>,
     source: &mut SourceState,
     migration: SqlxMigration,
 ) -> anyhow::Result<bool> {
@@ -584,7 +584,7 @@ async fn apply_migration(
 
 async fn run_checks(
     migrator: &Migrator,
-    tr: &mut sqlx::Transaction<'_, Postgres>,
+    tr: &mut pgdb::Transaction<'_, Postgres>,
     table_name: &str,
 ) -> Result<HashMap<i64, AppliedMigration>, MigrateError> {
     // creates [_migrations] table only if needed
@@ -607,7 +607,7 @@ async fn run_checks(
 
 /// # Errors
 /// Returns an error if db connection fails or if migrations are missing.
-pub async fn check_migration_status(pool: &sqlx::PgPool) -> anyhow::Result<MigrationState> {
+pub async fn check_migration_status(pool: &pgdb::PgPool) -> anyhow::Result<MigrationState> {
     check_migration_status_in_schema(pool, CONFIG.pg_schema.as_ref()).await
 }
 
@@ -619,10 +619,10 @@ pub async fn check_migration_status(pool: &sqlx::PgPool) -> anyhow::Result<Migra
 /// is reported as [`MigrationState::NoMigrationsTable`], not an error: that is the
 /// normal state before the first `migrate`.
 async fn check_migration_status_in_schema(
-    pool: &sqlx::PgPool,
+    pool: &pgdb::PgPool,
     schema: Option<&PgSchema>,
 ) -> anyhow::Result<MigrationState> {
-    let mut conn: sqlx::pool::PoolConnection<Postgres> = pool.acquire().await?;
+    let mut conn: pgdb::pool::PoolConnection<Postgres> = pool.acquire().await?;
 
     if let Some(schema) = schema {
         if !schema_exists(&mut *conn, schema).await? {
@@ -650,7 +650,7 @@ async fn check_migration_status_in_schema(
         }
     }
 
-    let m = sqlx::migrate!();
+    let m = pgdb::migrate!();
     let changed_migrations = get_changed_migration_ids();
     tracing::info!(
         "SHA patches: {:?}",
@@ -740,7 +740,7 @@ pub enum MigrationState {
 pub trait MigrationHook: Send + Sync + 'static {
     fn apply<'c>(
         &self,
-        trx: &'c mut sqlx::Transaction<'_, Postgres>,
+        trx: &'c mut pgdb::Transaction<'_, Postgres>,
     ) -> BoxFuture<'c, anyhow::Result<()>>;
 
     fn name(&self) -> &'static str;
@@ -807,7 +807,7 @@ fn validate_applied_migrations(
 mod tests {
     use std::collections::HashSet;
 
-    use sqlx::{
+    use pgdb::{
         AssertSqlSafe, PgPool,
         postgres::{PgConnectOptions, PgPoolOptions},
     };
@@ -831,7 +831,7 @@ mod tests {
 
     async fn create_extensions_in_public(admin_pool: &PgPool) {
         for ext in REQUIRED_EXTENSIONS {
-            sqlx::query(AssertSqlSafe(format!(
+            pgdb::query(AssertSqlSafe(format!(
                 r#"CREATE EXTENSION IF NOT EXISTS "{ext}" WITH SCHEMA public"#
             )))
             .execute(admin_pool)
@@ -843,7 +843,7 @@ mod tests {
     /// Create a uniquely named schema and return it as a validated [`PgSchema`].
     async fn create_schema(admin_pool: &PgPool, prefix: &str) -> PgSchema {
         let name = format!("{prefix}_{}", Uuid::new_v4().simple());
-        sqlx::query(AssertSqlSafe(format!(r#"CREATE SCHEMA "{name}""#)))
+        pgdb::query(AssertSqlSafe(format!(r#"CREATE SCHEMA "{name}""#)))
             .execute(admin_pool)
             .await
             .unwrap();
@@ -867,7 +867,7 @@ mod tests {
     }
 
     async fn table_exists_in_schema(pool: &PgPool, schema: &str, name: &str) -> bool {
-        sqlx::query_scalar::<_, bool>(
+        pgdb::query_scalar::<_, bool>(
             "SELECT EXISTS (SELECT 1 FROM information_schema.tables \
              WHERE table_schema = $1 AND table_name = $2)",
         )
@@ -879,7 +879,7 @@ mod tests {
     }
 
     /// The schema is created when absent and the role may create it.
-    #[sqlx::test(migrations = false)]
+    #[pgdb::test(migrations = false)]
     async fn test_migrate_creates_missing_schema(admin_pool: PgPool) {
         create_extensions_in_public(&admin_pool).await;
         let schema = unique_schema("lk_new");
@@ -909,7 +909,7 @@ mod tests {
     /// never issued when the schema already exists, which matters because
     /// `CREATE SCHEMA IF NOT EXISTS` checks CREATE on the database before its
     /// short-circuit and would fail for this role.
-    #[sqlx::test(migrations = false)]
+    #[pgdb::test(migrations = false)]
     async fn test_migrate_into_existing_schema_without_create_on_database(admin_pool: PgPool) {
         let suffix = Uuid::new_v4().simple().to_string();
         let role = format!("lk_cfg_user_{suffix}");
@@ -917,13 +917,13 @@ mod tests {
         create_extensions_in_public(&admin_pool).await;
 
         let schema = format!("lk_cfg_{suffix}");
-        sqlx::query(AssertSqlSafe(format!(
+        pgdb::query(AssertSqlSafe(format!(
             r#"CREATE ROLE "{role}" LOGIN PASSWORD '{password}'"#
         )))
         .execute(&admin_pool)
         .await
         .unwrap();
-        sqlx::query(AssertSqlSafe(format!(
+        pgdb::query(AssertSqlSafe(format!(
             r#"CREATE SCHEMA "{schema}" AUTHORIZATION "{role}""#
         )))
         .execute(&admin_pool)
@@ -940,7 +940,7 @@ mod tests {
             format!(r#"GRANT USAGE ON SCHEMA public TO "{role}""#),
             format!(r#"REVOKE CREATE ON SCHEMA public FROM "{role}""#),
         ] {
-            sqlx::query(AssertSqlSafe(stmt))
+            pgdb::query(AssertSqlSafe(stmt))
                 .execute(&admin_pool)
                 .await
                 .unwrap();
@@ -980,13 +980,13 @@ mod tests {
             format!(r#"DROP OWNED BY "{role}""#),
             format!(r#"DROP ROLE "{role}""#),
         ] {
-            let _ = sqlx::query(AssertSqlSafe(stmt)).execute(&admin_pool).await;
+            let _ = pgdb::query(AssertSqlSafe(stmt)).execute(&admin_pool).await;
         }
     }
 
     /// A pooler that strips the session `SET` must abort the migration rather
     /// than silently populate `public`.
-    #[sqlx::test(migrations = false)]
+    #[pgdb::test(migrations = false)]
     async fn test_migrate_rejects_when_search_path_not_applied(admin_pool: PgPool) {
         create_extensions_in_public(&admin_pool).await;
         let schema = create_schema(&admin_pool, "lk_unset").await;
@@ -1011,7 +1011,7 @@ mod tests {
         pool.close().await;
     }
 
-    #[sqlx::test(migrations = false)]
+    #[pgdb::test(migrations = false)]
     async fn test_migrate_in_schema_is_idempotent(admin_pool: PgPool) {
         create_extensions_in_public(&admin_pool).await;
         let schema = unique_schema("lk_idem");
@@ -1020,7 +1020,7 @@ mod tests {
         migrate_in_schema(&pool, Vec::new(), Some(&schema))
             .await
             .unwrap();
-        let applied: i64 = sqlx::query_scalar("SELECT count(*) FROM _sqlx_migrations")
+        let applied: i64 = pgdb::query_scalar("SELECT count(*) FROM _sqlx_migrations")
             .fetch_one(&pool)
             .await
             .unwrap();
@@ -1028,7 +1028,7 @@ mod tests {
         migrate_in_schema(&pool, Vec::new(), Some(&schema))
             .await
             .expect("second run should be a no-op");
-        let applied_again: i64 = sqlx::query_scalar("SELECT count(*) FROM _sqlx_migrations")
+        let applied_again: i64 = pgdb::query_scalar("SELECT count(*) FROM _sqlx_migrations")
             .fetch_one(&pool)
             .await
             .unwrap();
@@ -1040,7 +1040,7 @@ mod tests {
     /// Two deployments in one database stay independent. Requires the extensions
     /// to live in `public`, which is why multi-schema deployments must
     /// pre-create them.
-    #[sqlx::test(migrations = false)]
+    #[pgdb::test(migrations = false)]
     async fn test_two_schemas_coexist_in_one_database(admin_pool: PgPool) {
         create_extensions_in_public(&admin_pool).await;
         let schema_a = unique_schema("lk_a");
@@ -1064,16 +1064,16 @@ mod tests {
         }
 
         // Each deployment reads only its own rows.
-        let projects_a: i64 = sqlx::query_scalar("SELECT count(*) FROM project")
+        let projects_a: i64 = pgdb::query_scalar("SELECT count(*) FROM project")
             .fetch_one(&pool_a)
             .await
             .unwrap();
-        sqlx::query("INSERT INTO project (project_id, project_name) VALUES ($1, 'a-only')")
+        pgdb::query("INSERT INTO project (project_id, project_name) VALUES ($1, 'a-only')")
             .bind(Uuid::new_v4())
             .execute(&pool_a)
             .await
             .unwrap();
-        let projects_b: i64 = sqlx::query_scalar("SELECT count(*) FROM project")
+        let projects_b: i64 = pgdb::query_scalar("SELECT count(*) FROM project")
             .fetch_one(&pool_b)
             .await
             .unwrap();
@@ -1089,7 +1089,7 @@ mod tests {
     /// Call `lakekeeper_record_cache_change` through a Lakekeeper pool, as the code and
     /// extension triggers in its sessions do.
     async fn record_cache_change(pool: &PgPool, key: &str) {
-        sqlx::query("SELECT lakekeeper_record_cache_change('extension_domain', ARRAY[$1])")
+        pgdb::query("SELECT lakekeeper_record_cache_change('extension_domain', ARRAY[$1])")
             .bind(key)
             .execute(pool)
             .await
@@ -1098,7 +1098,7 @@ mod tests {
 
     /// The keys `record_cache_change` recorded in `schema`.
     async fn cache_change_keys_in_schema(admin_pool: &PgPool, schema: &str) -> Vec<Vec<String>> {
-        sqlx::query_scalar(AssertSqlSafe(format!(
+        pgdb::query_scalar(AssertSqlSafe(format!(
             r#"SELECT keys FROM "{schema}".cache_change_log WHERE domain = 'extension_domain' ORDER BY id"#
         )))
         .fetch_all(admin_pool)
@@ -1107,7 +1107,7 @@ mod tests {
     }
 
     /// Each deployment's record function writes to the change log in its own schema.
-    #[sqlx::test(migrations = false)]
+    #[pgdb::test(migrations = false)]
     async fn test_record_cache_change_writes_to_its_own_schema(admin_pool: PgPool) {
         create_extensions_in_public(&admin_pool).await;
         let schema_a = unique_schema("lk_a");
@@ -1138,7 +1138,7 @@ mod tests {
 
     /// With `LAKEKEEPER__PG_SCHEMA` unset and the schema chosen by the role's
     /// `search_path` (the pooler setup), the function writes to that schema's log.
-    #[sqlx::test(migrations = false)]
+    #[pgdb::test(migrations = false)]
     async fn test_record_cache_change_follows_the_role_search_path(admin_pool: PgPool) {
         create_extensions_in_public(&admin_pool).await;
         let schema = create_schema(&admin_pool, "lk_role").await;
@@ -1158,7 +1158,7 @@ mod tests {
     }
 
     /// Renaming the schema of a deployment keeps the record function working.
-    #[sqlx::test(migrations = false)]
+    #[pgdb::test(migrations = false)]
     async fn test_record_cache_change_survives_a_schema_rename(admin_pool: PgPool) {
         create_extensions_in_public(&admin_pool).await;
         let old = unique_schema("lk_old");
@@ -1169,7 +1169,7 @@ mod tests {
         pool.close().await;
 
         let new = unique_schema("lk_new");
-        sqlx::query(AssertSqlSafe(format!(
+        pgdb::query(AssertSqlSafe(format!(
             r#"ALTER SCHEMA "{}" RENAME TO "{}""#,
             old.as_str(),
             new.as_str()
@@ -1191,7 +1191,7 @@ mod tests {
     /// The advisory lock is keyed on the database, so concurrent migrations into
     /// different schemas serialize instead of racing on the database-global
     /// `CREATE EXTENSION`.
-    #[sqlx::test(migrations = false)]
+    #[pgdb::test(migrations = false)]
     async fn test_concurrent_migrate_into_two_schemas_serializes(admin_pool: PgPool) {
         create_extensions_in_public(&admin_pool).await;
         let schema_a = unique_schema("lk_par_a");
@@ -1213,7 +1213,7 @@ mod tests {
     /// A schema that does not exist yet is "not migrated", not an error: this is
     /// the normal state before the first `migrate`, and `wait-for-db` must keep
     /// retrying through it.
-    #[sqlx::test(migrations = false)]
+    #[pgdb::test(migrations = false)]
     async fn test_check_migration_status_no_migrations_table_for_missing_schema(
         admin_pool: PgPool,
     ) {
@@ -1227,7 +1227,7 @@ mod tests {
     /// Guard against a false `Complete`: with the search_path unapplied and a
     /// legacy install in `public`, the tracker table resolves to
     /// `public._sqlx_migrations` and every version matches.
-    #[sqlx::test(migrations = false)]
+    #[pgdb::test(migrations = false)]
     async fn test_check_migration_status_detects_wrong_schema(admin_pool: PgPool) {
         migrate_core_only(&admin_pool)
             .await
@@ -1248,7 +1248,7 @@ mod tests {
 
     /// A schema reads its own tracker only, even when `public` holds another install
     /// whose tracker the `search_path` would fall back to; upper case is quoted.
-    #[sqlx::test(migrations = false)]
+    #[pgdb::test(migrations = false)]
     async fn test_check_migration_status_ignores_tracker_in_public(admin_pool: PgPool) {
         migrate_core_only(&admin_pool)
             .await
@@ -1278,7 +1278,7 @@ mod tests {
     }
 
     async fn table_exists(pool: &PgPool, name: &str) -> bool {
-        sqlx::query_scalar::<_, bool>(
+        pgdb::query_scalar::<_, bool>(
             "SELECT EXISTS (SELECT 1 FROM information_schema.tables \
              WHERE table_schema = current_schema() AND table_name = $1)",
         )
@@ -1293,7 +1293,7 @@ mod tests {
     /// — must be reported as `Ahead`, not `Complete`. The one-directional
     /// "are all my migrations applied?" check missed this: an older binary's
     /// migrations are a subset of what's applied, so nothing looks missing.
-    #[sqlx::test(migrations = false)]
+    #[pgdb::test(migrations = false)]
     async fn test_check_migration_status_detects_newer_db(pool: PgPool) {
         migrate_core_only(&pool)
             .await
@@ -1310,7 +1310,7 @@ mod tests {
 
         // Simulate a newer binary having migrated this DB: a tracker row whose
         // version is beyond anything this binary's migrator contains.
-        sqlx::query(
+        pgdb::query(
             "INSERT INTO _sqlx_migrations \
                (version, description, installed_on, success, checksum, execution_time) \
              VALUES ($1, $2, now(), true, $3, 0)",
@@ -1338,7 +1338,7 @@ mod tests {
     /// apply only the new extension migrations, preserve every byte of
     /// existing core state, and leave the FK from `ext_*` to the existing
     /// core row intact (insertable).
-    #[sqlx::test(migrations = false)]
+    #[pgdb::test(migrations = false)]
     async fn test_enable_extension_later(pool: PgPool) {
         // Phase 1: core-only. The OSS binary boots, migrate_core_only applies
         // every core migration, populates `_sqlx_migrations`.
@@ -1352,7 +1352,7 @@ mod tests {
         // Operator creates a project + warehouse via the normal binary path
         // (we simulate that here with direct inserts).
         let project_id = "test-project";
-        sqlx::query("INSERT INTO project (project_id, project_name) VALUES ($1, $2)")
+        pgdb::query("INSERT INTO project (project_id, project_name) VALUES ($1, $2)")
             .bind(project_id)
             .bind("Test Project")
             .execute(&pool)
@@ -1360,7 +1360,7 @@ mod tests {
             .unwrap();
 
         let warehouse_id = Uuid::new_v4();
-        sqlx::query(
+        pgdb::query(
             "INSERT INTO warehouse \
                (warehouse_id, project_id, warehouse_name, status, tabular_delete_mode) \
              VALUES ($1, $2, $3, 'active'::warehouse_status, 'hard'::tabular_delete_mode)",
@@ -1372,7 +1372,7 @@ mod tests {
         .await
         .unwrap();
 
-        let core_applied_before: i64 = sqlx::query_scalar("SELECT count(*) FROM _sqlx_migrations")
+        let core_applied_before: i64 = pgdb::query_scalar("SELECT count(*) FROM _sqlx_migrations")
             .fetch_one(&pool)
             .await
             .unwrap();
@@ -1385,7 +1385,7 @@ mod tests {
         // migrate() is called against the same DB, with extensions this time.
         let ext = ExtensionMigrations::builder()
             .name("demo")
-            .migrator(sqlx::migrate!("./tests/extension_migrations_fixture"))
+            .migrator(pgdb::migrate!("./tests/extension_migrations_fixture"))
             .build();
         migrate(&pool, vec![ext])
             .await
@@ -1393,14 +1393,14 @@ mod tests {
 
         // Core data preserved: project + warehouse row still present, exact
         // identifiers and counts.
-        let preserved_warehouse: Uuid = sqlx::query_scalar(
+        let preserved_warehouse: Uuid = pgdb::query_scalar(
             "SELECT warehouse_id FROM warehouse WHERE warehouse_name = 'test_warehouse'",
         )
         .fetch_one(&pool)
         .await
         .unwrap();
         assert_eq!(preserved_warehouse, warehouse_id);
-        let warehouse_count: i64 = sqlx::query_scalar("SELECT count(*) FROM warehouse")
+        let warehouse_count: i64 = pgdb::query_scalar("SELECT count(*) FROM warehouse")
             .fetch_one(&pool)
             .await
             .unwrap();
@@ -1408,7 +1408,7 @@ mod tests {
 
         // Core's tracker untouched in row count (no new core migrations could
         // possibly apply on a DB that was already current).
-        let core_applied_after: i64 = sqlx::query_scalar("SELECT count(*) FROM _sqlx_migrations")
+        let core_applied_after: i64 = pgdb::query_scalar("SELECT count(*) FROM _sqlx_migrations")
             .fetch_one(&pool)
             .await
             .unwrap();
@@ -1417,7 +1417,7 @@ mod tests {
         // Extension state present: table created and tracked in its own tracker.
         assert!(table_exists(&pool, "ext_demo_state").await);
         assert!(table_exists(&pool, "ext_demo_sqlx_migrations").await);
-        let ext_applied: i64 = sqlx::query_scalar("SELECT count(*) FROM ext_demo_sqlx_migrations")
+        let ext_applied: i64 = pgdb::query_scalar("SELECT count(*) FROM ext_demo_sqlx_migrations")
             .fetch_one(&pool)
             .await
             .unwrap();
@@ -1425,7 +1425,7 @@ mod tests {
 
         // Extension FK works against the existing core row — the actual point
         // of the convention.
-        sqlx::query("INSERT INTO ext_demo_state (id, warehouse_id, payload) VALUES ($1, $2, $3)")
+        pgdb::query("INSERT INTO ext_demo_state (id, warehouse_id, payload) VALUES ($1, $2, $3)")
             .bind(Uuid::new_v4())
             .bind(warehouse_id)
             .bind(serde_json::json!({"hello": "world"}))
@@ -1436,7 +1436,7 @@ mod tests {
 
     /// Applied migrations and data hooks can change any cached row, so a run that applies
     /// one names every domain. A run that applies nothing records nothing.
-    #[sqlx::test(migrations = false)]
+    #[pgdb::test(migrations = false)]
     async fn test_migrate_records_every_domain_when_it_applies_a_migration(pool: PgPool) {
         use crate::test_utils::{change_log_head as head, changes_since};
 
@@ -1447,7 +1447,7 @@ mod tests {
 
         let ext = ExtensionMigrations::builder()
             .name("demo")
-            .migrator(sqlx::migrate!("./tests/extension_migrations_fixture"))
+            .migrator(pgdb::migrate!("./tests/extension_migrations_fixture"))
             .build();
         migrate(&pool, vec![ext]).await.unwrap();
         let whole = |domain: &str| (domain.to_string(), Vec::<String>::new());
@@ -1470,19 +1470,19 @@ mod tests {
     /// `apply_migration` detects the checksum mismatch and ordinarily refuses
     /// to proceed. The extension can opt into `sha_patches` for that version,
     /// which rewrites the row in the extension's own tracker — never in core's.
-    #[sqlx::test(migrations = false)]
+    #[pgdb::test(migrations = false)]
     async fn test_extension_sha_patch_rewrites_checksum(pool: PgPool) {
         const PATCHED_VERSION: i64 = 20_260_101_000_000;
 
         // Phase 1: apply the original fixture.
         let v1 = ExtensionMigrations::builder()
             .name("demo")
-            .migrator(sqlx::migrate!("./tests/extension_migrations_fixture"))
+            .migrator(pgdb::migrate!("./tests/extension_migrations_fixture"))
             .build();
         migrate(&pool, vec![v1]).await.unwrap();
 
         let original_checksum: Vec<u8> =
-            sqlx::query_scalar("SELECT checksum FROM ext_demo_sqlx_migrations WHERE version = $1")
+            pgdb::query_scalar("SELECT checksum FROM ext_demo_sqlx_migrations WHERE version = $1")
                 .bind(PATCHED_VERSION)
                 .fetch_one(&pool)
                 .await
@@ -1493,7 +1493,7 @@ mod tests {
         // sha_patches the migrator must refuse to proceed.
         let v2_no_patch = ExtensionMigrations::builder()
             .name("demo")
-            .migrator(sqlx::migrate!(
+            .migrator(pgdb::migrate!(
                 "./tests/extension_migrations_fixture_patched"
             ))
             .build();
@@ -1515,7 +1515,7 @@ mod tests {
 
         // Tracker row unchanged because the outer tx rolled back.
         let checksum_after_failed_attempt: Vec<u8> =
-            sqlx::query_scalar("SELECT checksum FROM ext_demo_sqlx_migrations WHERE version = $1")
+            pgdb::query_scalar("SELECT checksum FROM ext_demo_sqlx_migrations WHERE version = $1")
                 .bind(PATCHED_VERSION)
                 .fetch_one(&pool)
                 .await
@@ -1526,7 +1526,7 @@ mod tests {
         // rewrites the tracker row to match the new content's checksum.
         let v2_with_patch = ExtensionMigrations::builder()
             .name("demo")
-            .migrator(sqlx::migrate!(
+            .migrator(pgdb::migrate!(
                 "./tests/extension_migrations_fixture_patched"
             ))
             .sha_patches(HashSet::from([PATCHED_VERSION]))
@@ -1534,7 +1534,7 @@ mod tests {
         migrate(&pool, vec![v2_with_patch]).await.unwrap();
 
         let patched_checksum: Vec<u8> =
-            sqlx::query_scalar("SELECT checksum FROM ext_demo_sqlx_migrations WHERE version = $1")
+            pgdb::query_scalar("SELECT checksum FROM ext_demo_sqlx_migrations WHERE version = $1")
                 .bind(PATCHED_VERSION)
                 .fetch_one(&pool)
                 .await
@@ -1552,7 +1552,7 @@ mod tests {
         let mk = |name: &'static str| {
             ExtensionMigrations::builder()
                 .name(name)
-                .migrator(sqlx::migrate!("./tests/extension_migrations_fixture"))
+                .migrator(pgdb::migrate!("./tests/extension_migrations_fixture"))
                 .build()
         };
 
@@ -1575,11 +1575,11 @@ mod tests {
     /// Atomicity: when an extension migration fails, the outer transaction
     /// must roll back — core migrations included. Nothing should be visible
     /// in the database afterward.
-    #[sqlx::test(migrations = false)]
+    #[pgdb::test(migrations = false)]
     async fn test_extension_migrations_failure_rolls_back_core(pool: PgPool) {
         let ext = ExtensionMigrations::builder()
             .name("demo")
-            .migrator(sqlx::migrate!(
+            .migrator(pgdb::migrate!(
                 "./tests/extension_migrations_fixture_invalid"
             ))
             .build();
@@ -1616,11 +1616,11 @@ mod tests {
     /// level unlock from running. With the xact-scoped lock, `ROLLBACK`
     /// releases the lock automatically — so no advisory lock should remain
     /// held and a follow-up `migrate()` call must not block.
-    #[sqlx::test(migrations = false)]
+    #[pgdb::test(migrations = false)]
     async fn test_migration_lock_released_on_sql_failure(pool: PgPool) {
         let ext = ExtensionMigrations::builder()
             .name("demo")
-            .migrator(sqlx::migrate!(
+            .migrator(pgdb::migrate!(
                 "./tests/extension_migrations_fixture_invalid"
             ))
             .build();
@@ -1630,7 +1630,7 @@ mod tests {
             "test setup: failing-fixture migration must error, got: {result:?}"
         );
 
-        let advisory_locks_held: i64 = sqlx::query_scalar(
+        let advisory_locks_held: i64 = pgdb::query_scalar(
             "SELECT count(*) FROM pg_locks \
              WHERE locktype = 'advisory' \
                AND database = (SELECT oid FROM pg_database WHERE datname = current_database())",
@@ -1654,13 +1654,13 @@ mod tests {
 
     /// Core never creates `ext_*` objects: upstream's prefix reservation must
     /// remain a one-way contract — extensions may use the prefix, core may not.
-    #[sqlx::test(migrations = false)]
+    #[pgdb::test(migrations = false)]
     async fn test_core_does_not_create_ext_objects(pool: PgPool) {
         migrate_core_only(&pool)
             .await
             .expect("core migrations must succeed");
 
-        let ext_table_count: i64 = sqlx::query_scalar(
+        let ext_table_count: i64 = pgdb::query_scalar(
             "SELECT count(*) FROM information_schema.tables \
              WHERE table_schema = current_schema() AND table_name LIKE 'ext\\_%' ESCAPE '\\'",
         )
@@ -1672,7 +1672,7 @@ mod tests {
             "core migrations must not create any `ext_*` tables"
         );
 
-        let ext_trigger_count: i64 = sqlx::query_scalar(
+        let ext_trigger_count: i64 = pgdb::query_scalar(
             "SELECT count(*) FROM pg_trigger t \
              JOIN pg_class c ON c.oid = t.tgrelid \
              JOIN pg_namespace n ON n.oid = c.relnamespace \
@@ -1688,7 +1688,7 @@ mod tests {
             "core migrations must not create any `ext_*` triggers"
         );
 
-        let ext_routine_count: i64 = sqlx::query_scalar(
+        let ext_routine_count: i64 = pgdb::query_scalar(
             "SELECT count(*) FROM pg_proc p \
              JOIN pg_namespace n ON n.oid = p.pronamespace \
              WHERE n.nspname = current_schema() \
@@ -1702,7 +1702,7 @@ mod tests {
             "core migrations must not create any `ext_*` functions/procedures"
         );
 
-        let ext_type_count: i64 = sqlx::query_scalar(
+        let ext_type_count: i64 = pgdb::query_scalar(
             "SELECT count(*) FROM pg_type t \
              JOIN pg_namespace n ON n.oid = t.typnamespace \
              WHERE n.nspname = current_schema() \
@@ -1720,7 +1720,7 @@ mod tests {
     /// Regression test for #1519 / #1707: migrations must succeed when run by a
     /// low-privilege role into a non-`public` schema, with the schema selected
     /// via the role's default `search_path`.
-    #[sqlx::test(migrations = false)]
+    #[pgdb::test(migrations = false)]
     async fn test_migrate_into_custom_schema_as_low_privilege_user(admin_pool: PgPool) {
         // Unique names so parallel tests don't collide on cluster-global roles.
         let suffix = Uuid::new_v4().simple().to_string();
@@ -1739,7 +1739,7 @@ mod tests {
             "btree_gin",
             "btree_gist",
         ] {
-            sqlx::query(AssertSqlSafe(format!(
+            pgdb::query(AssertSqlSafe(format!(
                 r#"CREATE EXTENSION IF NOT EXISTS "{ext}""#
             )))
             .execute(&admin_pool)
@@ -1747,13 +1747,13 @@ mod tests {
             .unwrap();
         }
 
-        sqlx::query(AssertSqlSafe(format!(
+        pgdb::query(AssertSqlSafe(format!(
             r#"CREATE ROLE "{role}" LOGIN PASSWORD '{password}'"#
         )))
         .execute(&admin_pool)
         .await
         .unwrap();
-        sqlx::query(AssertSqlSafe(format!(
+        pgdb::query(AssertSqlSafe(format!(
             r#"CREATE SCHEMA "{schema}" AUTHORIZATION "{role}""#
         )))
         .execute(&admin_pool)
@@ -1765,19 +1765,19 @@ mod tests {
             .get_database()
             .unwrap()
             .to_string();
-        sqlx::query(AssertSqlSafe(format!(
+        pgdb::query(AssertSqlSafe(format!(
             r#"GRANT CONNECT ON DATABASE "{db}" TO "{role}""#
         )))
         .execute(&admin_pool)
         .await
         .unwrap();
-        sqlx::query(AssertSqlSafe(format!(
+        pgdb::query(AssertSqlSafe(format!(
             r#"GRANT USAGE ON SCHEMA public TO "{role}""#
         )))
         .execute(&admin_pool)
         .await
         .unwrap();
-        sqlx::query(AssertSqlSafe(format!(
+        pgdb::query(AssertSqlSafe(format!(
             r#"REVOKE CREATE ON SCHEMA public FROM "{role}""#
         )))
         .execute(&admin_pool)
@@ -1788,7 +1788,7 @@ mod tests {
         // the role itself, so every new connection lands in the custom schema.
         // `public` is included so functions/operators from extensions installed
         // there (e.g. uuid_generate_v1mc from uuid-ossp) resolve.
-        sqlx::query(AssertSqlSafe(format!(
+        pgdb::query(AssertSqlSafe(format!(
             r#"ALTER ROLE "{role}" SET search_path = "{schema}", public"#
         )))
         .execute(&admin_pool)
@@ -1812,7 +1812,7 @@ mod tests {
             .await
             .expect("migrations should succeed for low-privilege user in custom schema");
 
-        let in_schema: bool = sqlx::query_scalar(
+        let in_schema: bool = pgdb::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM information_schema.tables \
              WHERE table_schema = $1 AND table_name = 'warehouse')",
         )
@@ -1822,7 +1822,7 @@ mod tests {
         .unwrap();
         assert!(in_schema, "`warehouse` should be created in {schema}");
 
-        let in_public: bool = sqlx::query_scalar(
+        let in_public: bool = pgdb::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM information_schema.tables \
              WHERE table_schema = 'public' AND table_name = 'warehouse')",
         )
@@ -1833,13 +1833,13 @@ mod tests {
 
         // Drain the app pool before dropping the role it authenticated as.
         app_pool.close().await;
-        let _ = sqlx::query(AssertSqlSafe(format!(r#"DROP SCHEMA "{schema}" CASCADE"#)))
+        let _ = pgdb::query(AssertSqlSafe(format!(r#"DROP SCHEMA "{schema}" CASCADE"#)))
             .execute(&admin_pool)
             .await;
-        let _ = sqlx::query(AssertSqlSafe(format!(r#"DROP OWNED BY "{role}""#)))
+        let _ = pgdb::query(AssertSqlSafe(format!(r#"DROP OWNED BY "{role}""#)))
             .execute(&admin_pool)
             .await;
-        let _ = sqlx::query(AssertSqlSafe(format!(r#"DROP ROLE "{role}""#)))
+        let _ = pgdb::query(AssertSqlSafe(format!(r#"DROP ROLE "{role}""#)))
             .execute(&admin_pool)
             .await;
     }
@@ -1855,13 +1855,13 @@ mod tests {
     /// and to runtime UPDATEs — but `pg_dump` faithfully emits the broken form,
     /// and `pg_restore` then refuses it. We assert on the post-migration catalog
     /// state instead.
-    #[sqlx::test(migrations = false)]
+    #[pgdb::test(migrations = false)]
     async fn test_no_wholerow_before_trigger_on_generated_column_tables(pool: PgPool) {
         migrate_core_only(&pool)
             .await
             .expect("core migrations must succeed");
 
-        let broken: Vec<(String, String)> = sqlx::query_as(
+        let broken: Vec<(String, String)> = pgdb::query_as(
             "SELECT t.tgname::text, c.relname::text \
              FROM   pg_trigger  t \
              JOIN   pg_class    c ON c.oid = t.tgrelid \
@@ -1898,13 +1898,13 @@ mod tests {
     ///
     /// Every key listed here needs its rows removed by the statement that deletes
     /// `root`, or before it, as `drop_namespace` does.
-    #[sqlx::test(migrations = false)]
+    #[pgdb::test(migrations = false)]
     async fn test_non_cascading_keys_reached_by_a_cascade_are_pinned(pool: PgPool) {
         migrate_core_only(&pool)
             .await
             .expect("core migrations must succeed");
 
-        let reached: Vec<(String, String)> = sqlx::query_as(
+        let reached: Vec<(String, String)> = pgdb::query_as(
             "WITH RECURSIVE fk AS ( \
                  SELECT conname, conrelid AS child, confrelid AS parent, confdeltype \
                  FROM   pg_constraint \
@@ -1960,13 +1960,13 @@ mod tests {
     /// query because `(warehouse_id, namespace_id)` are equality-matched and
     /// `(created_at, tabular_id)` then supply the ORDER BY, letting LIMIT stop
     /// the scan early. Reordering the columns breaks that just as silently.
-    #[sqlx::test(migrations = false)]
+    #[pgdb::test(migrations = false)]
     async fn test_list_tabulars_index_definition_is_pinned(pool: PgPool) {
         migrate_core_only(&pool)
             .await
             .expect("core migrations must succeed");
 
-        let indexdef: Option<String> = sqlx::query_scalar(
+        let indexdef: Option<String> = pgdb::query_scalar(
             "SELECT pg_get_indexdef(oid) FROM pg_class \
              WHERE relname = 'tabular_warehouse_namespace_created_at_idx' \
                AND relnamespace = current_schema()::regnamespace",
@@ -2008,7 +2008,7 @@ mod tests {
     /// CRUD goes through the catalog ops so the test tracks schema changes
     /// automatically — adding a NOT NULL column to one of these tables won't
     /// silently fall out of the seed path.
-    #[sqlx::test(migrations = false)]
+    #[pgdb::test(migrations = false)]
     async fn test_pg_restore_round_trip_then_crud(pool: PgPool) {
         use std::collections::HashMap;
 
@@ -2033,7 +2033,7 @@ mod tests {
 
         // Snapshot every user trigger's canonical DDL, drop, and re-create
         // — exactly the post-data step pg_restore runs.
-        let triggers: Vec<(String, String, String, String)> = sqlx::query_as(
+        let triggers: Vec<(String, String, String, String)> = pgdb::query_as(
             "SELECT t.tgname::text, n.nspname::text, c.relname::text, pg_get_triggerdef(t.oid) \
              FROM   pg_trigger  t \
              JOIN   pg_class    c ON c.oid = t.tgrelid \
@@ -2050,11 +2050,11 @@ mod tests {
         );
         for (tgname, schema, relname, def) in &triggers {
             let drop = format!(r#"DROP TRIGGER "{tgname}" ON "{schema}"."{relname}""#);
-            sqlx::query(AssertSqlSafe(drop))
+            pgdb::query(AssertSqlSafe(drop))
                 .execute(&pool)
                 .await
                 .unwrap_or_else(|e| panic!("DROP TRIGGER {tgname} on {relname} failed: {e}"));
-            sqlx::query(AssertSqlSafe(def.clone()))
+            pgdb::query(AssertSqlSafe(def.clone()))
                 .execute(&pool)
                 .await
                 .unwrap_or_else(|e| {

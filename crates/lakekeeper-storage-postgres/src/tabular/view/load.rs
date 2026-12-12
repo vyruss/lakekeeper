@@ -23,7 +23,7 @@ use lakekeeper::{
     },
 };
 use lakekeeper_io::Location;
-use sqlx::{FromRow, PgConnection, types::Json};
+use pgdb::{FromRow, PgConnection, types::Json};
 use uuid::Uuid;
 
 use crate::{
@@ -69,7 +69,7 @@ pub(crate) async fn load_view(
 
     let view_id: ViewId = view_id.into();
 
-    let schema_field_rows = sqlx::query!(
+    let schema_field_rows = pgdb::query!(
         r#"SELECT schema_id, field_id, parent_field_id, ordinal, name, required, doc,
                   type_kind::text as "type_kind!", type_params, initial_default, write_default,
                   is_identifier
@@ -103,7 +103,7 @@ pub(crate) async fn load_view(
     // Seed EVERY anchor, not just the current schema's: `try_from_parts` only validates the current
     // version's schema id, so a missing non-current anchor would otherwise silently vanish. Such
     // non-current schemas load as empty (inert); an empty current schema is rejected below.
-    let schema_anchor_rows = sqlx::query!(
+    let schema_anchor_rows = pgdb::query!(
         r#"SELECT schema_id FROM view_schema WHERE warehouse_id = $1 AND view_id = $2"#,
         *warehouse_id,
         *view_id,
@@ -191,7 +191,7 @@ async fn query(
     include_deleted: bool,
     conn: &mut PgConnection,
 ) -> Result<Option<Query>, CatalogBackendError> {
-    let rs = sqlx::query_as!(Query,
+    let rs = pgdb::query_as!(Query,
             r#"
 SELECT v.view_id,
        v.view_format_version             AS "view_format_version: ViewFormatVersion",

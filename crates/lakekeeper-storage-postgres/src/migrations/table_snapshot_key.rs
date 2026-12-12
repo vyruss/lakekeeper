@@ -4,7 +4,7 @@
 //! writes.
 
 use anyhow::Context;
-use sqlx::{AssertSqlSafe, PgPool, Postgres, SqlSafeStr};
+use pgdb::{AssertSqlSafe, PgPool, Postgres, SqlSafeStr};
 
 /// How long adding and validating the key wait for locks that other sessions hold. Short in unit
 /// tests, which keep both tables busy for longer.
@@ -67,7 +67,7 @@ ALTER TABLE table_snapshot VALIDATE CONSTRAINT table_snapshot_table_id_fkey"
 /// in its own transaction. Once the key exists, no drop leaves a snapshot behind, so the delete
 /// removes all of them. Does nothing once the key is validated.
 pub(super) async fn complete(pool: &PgPool, lock_id: i64) -> anyhow::Result<()> {
-    let validated: Option<bool> = sqlx::query_scalar(
+    let validated: Option<bool> = pgdb::query_scalar(
         "SELECT convalidated FROM pg_constraint \
          WHERE conrelid = 'table_snapshot'::regclass AND conname = 'table_snapshot_table_id_fkey'",
     )
@@ -91,15 +91,15 @@ pub(super) async fn complete(pool: &PgPool, lock_id: i64) -> anyhow::Result<()> 
 
 /// Runs `statement` in its own transaction, serialized with other migration runs.
 async fn run(pool: &PgPool, lock_id: i64, statement: impl SqlSafeStr) -> anyhow::Result<()> {
-    let mut transaction: sqlx::Transaction<'_, Postgres> = pool.begin().await?;
-    sqlx::query("SET LOCAL statement_timeout = '60min'")
+    let mut transaction: pgdb::Transaction<'_, Postgres> = pool.begin().await?;
+    pgdb::query("SET LOCAL statement_timeout = '60min'")
         .execute(&mut *transaction)
         .await?;
-    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+    pgdb::query("SELECT pg_advisory_xact_lock($1)")
         .bind(lock_id)
         .execute(&mut *transaction)
         .await?;
-    sqlx::raw_sql(statement).execute(&mut *transaction).await?;
+    pgdb::raw_sql(statement).execute(&mut *transaction).await?;
     transaction.commit().await?;
     Ok(())
 }

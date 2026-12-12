@@ -22,7 +22,7 @@ use lakekeeper::{
         UserMembershipEntry, UserProviderSyncInfo, authn::UserId,
     },
 };
-use sqlx::Acquire as _;
+use pgdb::Acquire as _;
 use uuid::Uuid;
 
 use super::{
@@ -35,11 +35,11 @@ use super::{
 
 /// Maps a sqlx error to `RoleNameAlreadyExists` when the unique name constraint
 /// fires, otherwise falls back to the generic backend error conversion.
-fn map_role_upsert_error<E>(e: sqlx::Error) -> E
+fn map_role_upsert_error<E>(e: pgdb::Error) -> E
 where
     E: From<RoleNameAlreadyExists> + From<CatalogBackendError>,
 {
-    if let sqlx::Error::Database(ref db) = e
+    if let pgdb::Error::Database(ref db) = e
         && db.is_unique_violation()
         && db.constraint() == Some("unique_role_name_in_project")
     {
@@ -53,8 +53,8 @@ where
 /// [`map_role_upsert_error`] for the user-centric sync, which also inserts
 /// assignments: a role deleted after the statement read it fails the assignment's
 /// foreign key.
-fn map_user_sync_error(e: sqlx::Error) -> SyncUserRoleAssignmentsError {
-    if let sqlx::Error::Database(ref db) = e
+fn map_user_sync_error(e: pgdb::Error) -> SyncUserRoleAssignmentsError {
+    if let pgdb::Error::Database(ref db) = e
         && db.is_foreign_key_violation()
         && db.constraint() == Some("role_assignment_role_id_fkey")
     {
@@ -67,7 +67,7 @@ fn map_user_sync_error(e: sqlx::Error) -> SyncUserRoleAssignmentsError {
 
 // ─── Row type shared by the two role-members list queries ─────────────────────
 
-#[derive(sqlx::FromRow)]
+#[derive(pgdb::FromRow)]
 struct RoleMembersRow {
     role_id: Uuid,
     source_id: String,
@@ -129,7 +129,7 @@ pub(crate) async fn sync_role_members_by_ident(
     project_id: &ProjectId,
     role: &CatalogRoleForAssignment<'_>,
     members: UniqueMembers<'_, '_>,
-    transaction: &mut sqlx::Transaction<'static, sqlx::Postgres>,
+    transaction: &mut pgdb::Transaction<'static, pgdb::Postgres>,
 ) -> Result<SyncRoleMembersResult, SyncRoleMembersError> {
     let user_ids: Vec<String> = members.iter().map(|m| m.user_id.to_string()).collect();
     let user_names: Vec<Option<&str>> = members.iter().map(|m| m.name).collect();
@@ -150,7 +150,7 @@ pub(crate) async fn sync_role_members_by_ident(
 
     // Deleted users stay deleted and get no assignment. The locked rows are also what
     // the user lifecycle events report as the previous row.
-    let before: HashMap<String, (UserRow, bool)> = sqlx::query!(
+    let before: HashMap<String, (UserRow, bool)> = pgdb::query!(
         r#"
         SELECT
             id,
@@ -196,7 +196,7 @@ pub(crate) async fn sync_role_members_by_ident(
         .map(|(id, _)| id.clone())
         .collect();
 
-    let row = sqlx::query!(
+    let row = pgdb::query!(
         r#"
         WITH
         upserted_role AS (
@@ -406,7 +406,7 @@ pub(crate) async fn sync_user_role_assignments_by_provider(
     project_id: &ProjectId,
     provider_id: &RoleProviderId,
     roles: UniqueRoles<'_, '_>,
-    transaction: &mut sqlx::Transaction<'static, sqlx::Postgres>,
+    transaction: &mut pgdb::Transaction<'static, pgdb::Postgres>,
 ) -> Result<SyncUserRoleAssignmentsResult, SyncUserRoleAssignmentsError> {
     // Capture the timestamp on the client, at the microsecond precision Postgres
     // stores, so the value written and the value returned to the caller are
@@ -415,7 +415,7 @@ pub(crate) async fn sync_user_role_assignments_by_provider(
     let synced_at = chrono::SubsecRound::trunc_subsecs(chrono::Utc::now(), 6);
 
     // The locked row is also what the user lifecycle event reports as the previous row.
-    let before = sqlx::query!(
+    let before = pgdb::query!(
         r#"
         SELECT
             id,
@@ -569,13 +569,13 @@ async fn write_user_assignments(
     provider_id: &RoleProviderId,
     roles: &UniqueRoles<'_, '_>,
     synced_at: chrono::DateTime<chrono::Utc>,
-    conn: &mut sqlx::PgConnection,
+    conn: &mut pgdb::PgConnection,
 ) -> Result<UserAssignmentWrites, SyncUserRoleAssignmentsError> {
     let role_names: Vec<Option<&str>> = roles.iter().map(|r| r.name).collect();
     let role_descs: Vec<Option<&str>> = roles.iter().map(|r| r.description).collect();
     let role_src_ids: Vec<&str> = roles.iter().map(|r| r.ident.source_id().as_str()).collect();
 
-    let row = sqlx::query!(
+    let row = pgdb::query!(
         r#"
         WITH
         upserted_user AS (
@@ -714,12 +714,12 @@ async fn live_user_has_sync_record(
     user_deleted: Option<bool>,
     project_id: &ProjectId,
     provider_id: &RoleProviderId,
-    transaction: &mut sqlx::Transaction<'static, sqlx::Postgres>,
+    transaction: &mut pgdb::Transaction<'static, pgdb::Postgres>,
 ) -> Result<bool, SyncUserRoleAssignmentsError> {
     if user_deleted != Some(false) {
         return Ok(false);
     }
-    sqlx::query_scalar!(
+    pgdb::query_scalar!(
         r#"
         SELECT EXISTS (
             SELECT 1 FROM role_assignment_sync
@@ -744,10 +744,10 @@ async fn write_user_sync_record(
     project_id: &ProjectId,
     provider_id: &RoleProviderId,
     synced_at: chrono::DateTime<chrono::Utc>,
-    conn: &mut sqlx::PgConnection,
+    conn: &mut pgdb::PgConnection,
 ) -> Result<(), SyncUserRoleAssignmentsError> {
     if sync_for == SyncFor::Caller {
-        sqlx::query!(
+        pgdb::query!(
             r#"
             INSERT INTO role_assignment_sync (user_id, project_id, provider_id, synced_at)
             VALUES ($1, $2, $3, $4)
@@ -763,7 +763,7 @@ async fn write_user_sync_record(
         .map_err(map_user_sync_error)?;
         return Ok(());
     }
-    let refreshed = sqlx::query!(
+    let refreshed = pgdb::query!(
         r#"
         UPDATE role_assignment_sync SET synced_at = $4
         WHERE user_id = $1 AND project_id = $2 AND provider_id = $3
@@ -787,12 +787,12 @@ async fn write_user_sync_record(
 pub(crate) async fn list_role_assignments_for_user<
     'c,
     'e: 'c,
-    E: sqlx::Executor<'c, Database = sqlx::Postgres>,
+    E: pgdb::Executor<'c, Database = pgdb::Postgres>,
 >(
     user_id: &UserId,
     connection: E,
 ) -> Result<ListUserRoleAssignmentsResult, CatalogBackendError> {
-    let rows = sqlx::query!(
+    let rows = pgdb::query!(
         r#"
         WITH RECURSIVE effective_roles(role_id) AS (
                 SELECT ur.role_id FROM role_assignment ur WHERE ur.user_id = $1
@@ -910,12 +910,12 @@ fn assigned_role(
 pub(crate) async fn list_direct_role_assignments_for_user<
     'c,
     'e: 'c,
-    E: sqlx::Executor<'c, Database = sqlx::Postgres>,
+    E: pgdb::Executor<'c, Database = pgdb::Postgres>,
 >(
     user_id: &UserId,
     connection: E,
 ) -> Result<Vec<AssignedRole>, CatalogBackendError> {
-    let rows = sqlx::query!(
+    let rows = pgdb::query!(
         r#"
         SELECT r.id AS "role_id!", r.source_id AS "source_id!", r.provider_id AS "provider_id!", r.project_id AS "project_id!"
         FROM role_assignment ra
@@ -953,13 +953,13 @@ pub(crate) async fn list_direct_role_assignments_for_user<
 pub(crate) async fn list_role_ancestors<
     'c,
     'e: 'c,
-    E: sqlx::Executor<'c, Database = sqlx::Postgres>,
+    E: pgdb::Executor<'c, Database = pgdb::Postgres>,
 >(
     role_ids: &[RoleId],
     connection: E,
 ) -> Result<HashMap<RoleId, Vec<AssignedRole>>, CatalogBackendError> {
     let seeds: Vec<Uuid> = role_ids.iter().map(|role_id| **role_id).collect();
-    let rows = sqlx::query!(
+    let rows = pgdb::query!(
         r#"
         WITH RECURSIVE ancestors(seed, role_id) AS (
                 SELECT rm.member_role_id, rm.parent_role_id
@@ -1005,12 +1005,12 @@ pub(crate) async fn list_role_ancestors<
 pub(crate) async fn list_role_assignments_for_role<
     'c,
     'e: 'c,
-    E: sqlx::Executor<'c, Database = sqlx::Postgres>,
+    E: pgdb::Executor<'c, Database = pgdb::Postgres>,
 >(
     role_id: RoleId,
     connection: E,
 ) -> Result<Option<ListRoleMembersResult>, CatalogBackendError> {
-    let rows = sqlx::query_as!(
+    let rows = pgdb::query_as!(
         RoleMembersRow,
         r#"
         SELECT
@@ -1040,13 +1040,13 @@ pub(crate) async fn list_role_assignments_for_role<
 pub(crate) async fn list_role_assignments_for_role_by_ident<
     'c,
     'e: 'c,
-    E: sqlx::Executor<'c, Database = sqlx::Postgres>,
+    E: pgdb::Executor<'c, Database = pgdb::Postgres>,
 >(
     project_id: &ProjectId,
     role_ident: &RoleIdent,
     connection: E,
 ) -> Result<Option<ListRoleMembersResult>, CatalogBackendError> {
-    let rows = sqlx::query_as!(
+    let rows = pgdb::query_as!(
         RoleMembersRow,
         r#"
         SELECT
@@ -1086,7 +1086,7 @@ const ROLE_MEMBERSHIP_LOCK_SEED: i64 = 0x726F_6C65_6D62_7273;
 /// Map a Postgres error to [`AddRoleMembersError`]: a contended-lock outcome
 /// becomes the retriable [`RoleMembershipLockTimeout`], anything else a backend
 /// error. Used for the lock-bounded statements (advisory lock, `FOR SHARE`).
-fn map_lock_timeout(project_id: &ArcProjectId) -> impl FnOnce(sqlx::Error) -> AddRoleMembersError {
+fn map_lock_timeout(project_id: &ArcProjectId) -> impl FnOnce(pgdb::Error) -> AddRoleMembersError {
     let project_id = project_id.clone();
     move |e| match e.as_database_error().and_then(|db| db.code()) {
         // 55P03 = lock_not_available: the `lock_timeout` elapsed waiting on a lock.
@@ -1115,7 +1115,7 @@ pub(crate) async fn add_role_members(
     parent_role_id: RoleId,
     member_role_ids: &[RoleId],
     max_depth: usize,
-    transaction: &mut sqlx::Transaction<'static, sqlx::Postgres>,
+    transaction: &mut pgdb::Transaction<'static, pgdb::Postgres>,
 ) -> Result<AddRoleMembersResult, AddRoleMembersError> {
     // Serialize membership writes per project via a transaction-scoped advisory
     // lock. It is auto-released on commit/rollback/error or when a dead backend
@@ -1124,11 +1124,11 @@ pub(crate) async fn add_role_members(
     // legitimate concurrent writers just queue for a few ms and both succeed.
     // Reset to DEFAULT after the lock+FOR SHARE window so the bound doesn't leak
     // onto a caller's later statements when this composes into their transaction.
-    sqlx::query("SET LOCAL lock_timeout = '3s'")
+    pgdb::query("SET LOCAL lock_timeout = '3s'")
         .execute(&mut **transaction)
         .await
         .map_err(super::dbutils::DBErrorHandler::into_catalog_backend_error)?;
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, $2))")
+    pgdb::query("SELECT pg_advisory_xact_lock(hashtextextended($1, $2))")
         .bind(project_id.as_str())
         .bind(ROLE_MEMBERSHIP_LOCK_SEED)
         .execute(&mut **transaction)
@@ -1158,7 +1158,7 @@ pub(crate) async fn add_role_members(
     // `FOR SHARE` locks the role rows so a concurrent delete can't land between this
     // read and the INSERT below (FK references `role` ON DELETE CASCADE). A competing
     // delete waits for our commit, bounded by `lock_timeout` → `RoleMembershipLockTimeout`.
-    let rows = sqlx::query!(
+    let rows = pgdb::query!(
         r#"
         SELECT id, provider_id
         FROM "role"
@@ -1177,7 +1177,7 @@ pub(crate) async fn add_role_members(
     // rest of the transaction. The advisory lock serializes writers and we now hold
     // `FOR SHARE` on the roles, so the cycle check and INSERT below don't wait on
     // locks; bounding them is unnecessary and would otherwise leak to the caller.
-    sqlx::query("SET LOCAL lock_timeout = DEFAULT")
+    pgdb::query("SET LOCAL lock_timeout = DEFAULT")
         .execute(&mut **transaction)
         .await
         .map_err(super::dbutils::DBErrorHandler::into_catalog_backend_error)?;
@@ -1221,7 +1221,7 @@ pub(crate) async fn add_role_members(
     if let Some(member) = member_role_ids.iter().find(|m| ***m == *parent_role_id) {
         return Err(RoleMembershipCycle::new(parent_role_id, *member).into());
     }
-    if let Some(cycle_member) = sqlx::query_scalar!(
+    if let Some(cycle_member) = pgdb::query_scalar!(
         r#"
         WITH RECURSIVE ancestors(role_id) AS (
             SELECT parent_role_id FROM role_membership WHERE member_role_id = $1
@@ -1254,7 +1254,7 @@ pub(crate) async fn add_role_members(
     // Catalog-path invariant only: the OpenFGA path tolerates depth and relies on
     // its own resolution limits, the same asymmetry as cycle prevention.
     let max_depth_bound = i32::try_from(max_depth).unwrap_or(i32::MAX);
-    if let Some(member) = sqlx::query_scalar!(
+    if let Some(member) = pgdb::query_scalar!(
         r#"
         WITH RECURSIVE
         up(role_id, d) AS (
@@ -1298,7 +1298,7 @@ pub(crate) async fn add_role_members(
     // exactly the members that were newly added. `role.version` (ETag) is
     // intentionally NOT bumped: edges live in `role_membership`, and effective-role
     // freshness is handled by `USER_ASSIGNMENTS_CACHE` invalidation, not the role row.
-    let added = sqlx::query_scalar!(
+    let added = pgdb::query_scalar!(
         r#"
         INSERT INTO role_membership (parent_role_id, member_role_id)
         SELECT $1, m FROM unnest($2::uuid[]) AS m
@@ -1323,7 +1323,7 @@ pub(crate) async fn add_role_members(
 pub(crate) async fn remove_role_members(
     parent_role_id: RoleId,
     member_role_ids: &[RoleId],
-    transaction: &mut sqlx::Transaction<'static, sqlx::Postgres>,
+    transaction: &mut pgdb::Transaction<'static, pgdb::Postgres>,
 ) -> Result<RemoveRoleMembersResult, RemoveRoleMembersError> {
     // No advisory lock (unlike `add_role_members`): a delete can't create a cycle.
     // A remove racing a concurrent add may make that add's cycle check spuriously
@@ -1333,7 +1333,7 @@ pub(crate) async fn remove_role_members(
     } else {
         let member_uuids: Vec<Uuid> = member_role_ids.iter().map(|r| **r).collect();
         // `RETURNING` yields exactly the edges that existed and were deleted.
-        sqlx::query_scalar!(
+        pgdb::query_scalar!(
             r#"
             DELETE FROM role_membership
             WHERE parent_role_id = $1
@@ -1365,7 +1365,7 @@ pub(crate) async fn add_user_role_assignments(
     project_id: &ArcProjectId,
     role_id: RoleId,
     user_ids: &[UserId],
-    transaction: &mut sqlx::Transaction<'static, sqlx::Postgres>,
+    transaction: &mut pgdb::Transaction<'static, pgdb::Postgres>,
 ) -> Result<AddUserRoleAssignmentsResult, AddUserRoleAssignmentsError> {
     // `user_ids` is already deduplicated by the `*Ops` layer (backend-independent),
     // so `added` below never double-counts. We do NOT short-circuit on empty input:
@@ -1396,7 +1396,7 @@ pub(crate) async fn add_user_role_assignments(
     // so the lock is what keeps a dangling assignment from being written and gives
     // the caller the typed not-found. Users before roles is the lock order of every role-assignment
     // writer (see `sync_user_role_assignments_by_provider`).
-    sqlx::query!(
+    pgdb::query!(
         r#"SELECT id FROM users WHERE id = ANY($1::text[]) ORDER BY id FOR SHARE"#,
         &user_id_strings,
     )
@@ -1404,7 +1404,7 @@ pub(crate) async fn add_user_role_assignments(
     .await
     .map_err(super::dbutils::DBErrorHandler::into_catalog_backend_error)?;
     let managed_providers: [&str; 2] = [LAKEKEEPER_ROLE_PROVIDER_NAME, SYSTEM_ROLE_PROVIDER_NAME];
-    let result = sqlx::query!(
+    let result = pgdb::query!(
         r#"
         WITH
         target_role AS (
@@ -1478,7 +1478,7 @@ pub(crate) async fn add_user_role_assignments(
 pub(crate) async fn remove_user_role_assignments(
     role_id: RoleId,
     user_ids: &[UserId],
-    transaction: &mut sqlx::Transaction<'static, sqlx::Postgres>,
+    transaction: &mut pgdb::Transaction<'static, pgdb::Postgres>,
 ) -> Result<RemoveUserRoleAssignmentsResult, RemoveUserRoleAssignmentsError> {
     if user_ids.is_empty() {
         return Ok(RemoveUserRoleAssignmentsResult {
@@ -1487,7 +1487,7 @@ pub(crate) async fn remove_user_role_assignments(
     }
     let user_id_strings: Vec<String> = user_ids.iter().map(ToString::to_string).collect();
     // `RETURNING` yields exactly the assignments that existed and were deleted.
-    let returned_rows = sqlx::query_scalar!(
+    let returned_rows = pgdb::query_scalar!(
         r#"
         DELETE FROM role_assignment
         WHERE role_id = $1 AND user_id = ANY($2::text[])
@@ -1527,12 +1527,12 @@ pub(crate) async fn remove_user_role_assignments(
 pub(crate) async fn affected_users_for_membership_edges<
     'c,
     'e: 'c,
-    E: sqlx::Executor<'c, Database = sqlx::Postgres>,
+    E: pgdb::Executor<'c, Database = pgdb::Postgres>,
 >(
     member_role_ids: &[Uuid],
     connection: E,
 ) -> Result<Vec<UserId>, CatalogBackendError> {
-    let rows = sqlx::query_scalar!(
+    let rows = pgdb::query_scalar!(
         r#"
         WITH RECURSIVE descendants(role_id) AS (
                 SELECT m FROM unnest($1::uuid[]) AS m
@@ -1564,7 +1564,7 @@ pub(crate) async fn affected_users_for_membership_edges<
 pub(crate) async fn expire_role_assignment_syncs<
     'c,
     'e: 'c,
-    E: sqlx::Executor<'c, Database = sqlx::Postgres>,
+    E: pgdb::Executor<'c, Database = pgdb::Postgres>,
 >(
     project_id: &ProjectId,
     provider_id: &RoleProviderId,
@@ -1572,7 +1572,7 @@ pub(crate) async fn expire_role_assignment_syncs<
     connection: E,
 ) -> Result<(), CatalogBackendError> {
     let user_ids: Vec<String> = user_ids.iter().map(ToString::to_string).collect();
-    sqlx::query!(
+    pgdb::query!(
         r#"
         DELETE FROM role_assignment_sync
         WHERE project_id = $1 AND provider_id = $2 AND user_id = ANY($3::TEXT[])
@@ -1592,7 +1592,7 @@ pub(crate) async fn expire_role_assignment_syncs<
 pub(crate) async fn list_role_memberships<
     'c,
     'e: 'c,
-    E: sqlx::Executor<'c, Database = sqlx::Postgres>,
+    E: pgdb::Executor<'c, Database = pgdb::Postgres>,
 >(
     role_id: RoleId,
     direction: RoleMembershipDirection,
@@ -1617,7 +1617,7 @@ pub(crate) async fn list_role_memberships<
     }
 
     let entries = match direction {
-        RoleMembershipDirection::Members => sqlx::query!(
+        RoleMembershipDirection::Members => pgdb::query!(
             r#"
             SELECT r.id, r.source_id, r.provider_id, r.name, rm.created_at
             FROM role_membership rm
@@ -1641,7 +1641,7 @@ pub(crate) async fn list_role_memberships<
             )
         })
         .collect(),
-        RoleMembershipDirection::MemberOf => sqlx::query!(
+        RoleMembershipDirection::MemberOf => pgdb::query!(
             r#"
             SELECT r.id, r.source_id, r.provider_id, r.name, rm.created_at
             FROM role_membership rm
@@ -1751,7 +1751,7 @@ fn catalog_role_member_role(
 pub(crate) async fn list_direct_role_members_page<
     'c,
     'e: 'c,
-    E: sqlx::Executor<'c, Database = sqlx::Postgres>,
+    E: pgdb::Executor<'c, Database = pgdb::Postgres>,
 >(
     project_id: &ProjectId,
     role_id: RoleId,
@@ -1797,7 +1797,7 @@ pub(crate) async fn list_direct_role_members_page<
             None => (None, None, None),
         };
 
-    let rows = sqlx::query!(
+    let rows = pgdb::query!(
         r#"
         SELECT
             m.created_at        AS "created_at!",
@@ -1906,7 +1906,7 @@ pub(crate) async fn list_direct_role_members_page<
 pub(crate) async fn list_transitive_role_members_page<
     'c,
     'e: 'c,
-    E: sqlx::Executor<'c, Database = sqlx::Postgres>,
+    E: pgdb::Executor<'c, Database = pgdb::Postgres>,
 >(
     project_id: &ProjectId,
     role_id: RoleId,
@@ -1948,7 +1948,7 @@ pub(crate) async fn list_transitive_role_members_page<
             None => (None, None, None),
         };
 
-    let rows = sqlx::query!(
+    let rows = pgdb::query!(
         r#"
         WITH RECURSIVE descendants(role_id) AS (
             SELECT $1::uuid
@@ -2066,7 +2066,7 @@ pub(crate) async fn list_transitive_role_members_page<
 pub(crate) async fn list_user_membership_entries<
     'c,
     'e: 'c,
-    E: sqlx::Executor<'c, Database = sqlx::Postgres>,
+    E: pgdb::Executor<'c, Database = pgdb::Postgres>,
 >(
     user_ids: &[UserId],
     connection: E,
@@ -2075,7 +2075,7 @@ pub(crate) async fn list_user_membership_entries<
         return Ok(Vec::new());
     }
     let ids: Vec<String> = user_ids.iter().map(ToString::to_string).collect();
-    let rows = sqlx::query!(
+    let rows = pgdb::query!(
         r#"
         SELECT id, name, email, user_type AS "user_type: DbUserType"
         FROM users
@@ -2114,7 +2114,7 @@ pub(crate) async fn list_user_membership_entries<
 pub(crate) async fn list_direct_user_roles_page<
     'c,
     'e: 'c,
-    E: sqlx::Executor<'c, Database = sqlx::Postgres> + Copy,
+    E: pgdb::Executor<'c, Database = pgdb::Postgres> + Copy,
 >(
     project_id: &ProjectId,
     user_id: &UserId,
@@ -2137,7 +2137,7 @@ pub(crate) async fn list_direct_user_roles_page<
         .transpose()?
         .unzip();
 
-    let entries: Vec<RoleMembershipEntry> = sqlx::query!(
+    let entries: Vec<RoleMembershipEntry> = pgdb::query!(
         r#"
         SELECT r.id, r.source_id, r.provider_id, r.name, ra.created_at
         FROM role_assignment ra
@@ -2189,7 +2189,7 @@ pub(crate) async fn list_direct_user_roles_page<
             next_page_token,
         }));
     }
-    let user_exists = sqlx::query_scalar!(
+    let user_exists = pgdb::query_scalar!(
         r#"SELECT EXISTS(SELECT 1 FROM users WHERE id = $1 AND deleted_at IS NULL) AS "exists!""#,
         user_id.to_string(),
     )
@@ -2216,7 +2216,7 @@ pub(crate) async fn list_direct_user_roles_page<
 pub(crate) async fn list_transitive_user_roles_page<
     'c,
     'e: 'c,
-    E: sqlx::Executor<'c, Database = sqlx::Postgres> + Copy,
+    E: pgdb::Executor<'c, Database = pgdb::Postgres> + Copy,
 >(
     project_id: &ProjectId,
     user_id: &UserId,
@@ -2239,7 +2239,7 @@ pub(crate) async fn list_transitive_user_roles_page<
         .transpose()?
         .unzip();
 
-    let entries: Vec<RoleMembershipEntry> = sqlx::query!(
+    let entries: Vec<RoleMembershipEntry> = pgdb::query!(
         r#"
         WITH RECURSIVE effective_roles(role_id) AS (
             SELECT ra.role_id FROM role_assignment ra WHERE ra.user_id = $1
@@ -2293,7 +2293,7 @@ pub(crate) async fn list_transitive_user_roles_page<
             next_page_token,
         }));
     }
-    let user_exists = sqlx::query_scalar!(
+    let user_exists = pgdb::query_scalar!(
         r#"SELECT EXISTS(SELECT 1 FROM users WHERE id = $1 AND deleted_at IS NULL) AS "exists!""#,
         user_id.to_string(),
     )
@@ -2314,7 +2314,7 @@ pub(crate) async fn list_transitive_user_roles_page<
 pub(crate) async fn list_direct_role_member_of_page<
     'c,
     'e: 'c,
-    E: sqlx::Executor<'c, Database = sqlx::Postgres>,
+    E: pgdb::Executor<'c, Database = pgdb::Postgres>,
 >(
     project_id: &ProjectId,
     role_id: RoleId,
@@ -2337,7 +2337,7 @@ pub(crate) async fn list_direct_role_member_of_page<
         .transpose()?
         .unzip();
 
-    let entries: Vec<RoleMembershipEntry> = sqlx::query!(
+    let entries: Vec<RoleMembershipEntry> = pgdb::query!(
         r#"
         SELECT r.id, r.source_id, r.provider_id, r.name, rm.created_at
         FROM role_membership rm
@@ -2392,7 +2392,7 @@ pub(crate) async fn list_direct_role_member_of_page<
 pub(crate) async fn list_transitive_role_member_of_page<
     'c,
     'e: 'c,
-    E: sqlx::Executor<'c, Database = sqlx::Postgres>,
+    E: pgdb::Executor<'c, Database = pgdb::Postgres>,
 >(
     project_id: &ProjectId,
     role_id: RoleId,
@@ -2415,7 +2415,7 @@ pub(crate) async fn list_transitive_role_member_of_page<
         .transpose()?
         .unzip();
 
-    let entries: Vec<RoleMembershipEntry> = sqlx::query!(
+    let entries: Vec<RoleMembershipEntry> = pgdb::query!(
         r#"
         WITH RECURSIVE ancestors(role_id) AS (
             SELECT $1::uuid
@@ -2623,8 +2623,8 @@ mod tests {
     /// A role deleted while a sync assigns it fails the sync's assignment insert on
     /// the foreign key. The standalone sync retries once, and the retry recreates
     /// the role the provider still reports, under a new id.
-    #[sqlx::test]
-    async fn sync_retries_when_its_role_is_deleted_concurrently(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn sync_retries_when_its_role_is_deleted_concurrently(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = make_project(&state).await;
         let provider = RoleProviderId::new_unchecked("ldap");
@@ -2695,10 +2695,10 @@ mod tests {
     /// user-assignments cache key lock: no sync waits for that lock with its transaction
     /// open, so DDL queued behind the sync cannot also hold up the load and close a
     /// cycle. The sync's result is cached once the load releases the lock.
-    #[sqlx::test]
-    async fn sync_commits_while_a_load_of_the_same_user_holds_the_key_lock(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn sync_commits_while_a_load_of_the_same_user_holds_the_key_lock(pool: pgdb::PgPool) {
         // A one-connection read pool, held below, parks the load inside the key lock.
-        let read_pool = sqlx::postgres::PgPoolOptions::new()
+        let read_pool = pgdb::postgres::PgPoolOptions::new()
             .max_connections(1)
             .acquire_timeout(std::time::Duration::from_secs(60))
             .connect_with((*pool.connect_options()).clone())
@@ -2726,7 +2726,7 @@ mod tests {
         let observe = async {
             let committed = async {
                 loop {
-                    let sync_records: i64 = sqlx::query_scalar(
+                    let sync_records: i64 = pgdb::query_scalar(
                         "SELECT count(*) FROM role_assignment_sync WHERE user_id = $1",
                     )
                     .bind(user_id.to_string())
@@ -2762,8 +2762,8 @@ mod tests {
 
     /// The by-ident member lookup answers for the requested ident after the role's
     /// source id is rebound.
-    #[sqlx::test]
-    async fn role_members_by_ident_follow_a_source_id_rebind(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn role_members_by_ident_follow_a_source_id_rebind(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = make_project(&state).await;
         let arc_project: ArcProjectId = Arc::new(project_id.clone());
@@ -2848,8 +2848,8 @@ mod tests {
     /// Expiring sync records removes the named users' records for that provider
     /// only: their records for other providers, other users' records, and every
     /// assignment stay.
-    #[sqlx::test]
-    async fn expiring_syncs_removes_only_the_named_users_provider_records(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn expiring_syncs_removes_only_the_named_users_provider_records(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = make_project(&state).await;
         let provider = RoleProviderId::new_unchecked("ldap");
@@ -2917,8 +2917,8 @@ mod tests {
     /// its members both complete: the sync writes its record only after its
     /// assignments, so it holds no record while it waits on the role, and it retries
     /// after the delete commits and recreates the role.
-    #[sqlx::test]
-    async fn role_delete_and_member_sync_do_not_deadlock(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn role_delete_and_member_sync_do_not_deadlock(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = make_project(&state).await;
         let provider = RoleProviderId::new_unchecked("ldap");
@@ -2989,8 +2989,8 @@ mod tests {
 
     /// Expiring the members' sync records in the role delete's transaction commits
     /// or rolls back with the delete.
-    #[sqlx::test]
-    async fn role_delete_and_sync_expiry_share_one_transaction(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn role_delete_and_sync_expiry_share_one_transaction(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = make_project(&state).await;
         let provider = RoleProviderId::new_unchecked("ldap");
@@ -3054,10 +3054,10 @@ mod tests {
     }
 
     /// Returns once a session of this test's database waits on a lock.
-    async fn wait_for_lock_waiter(pool: &sqlx::PgPool) {
+    async fn wait_for_lock_waiter(pool: &pgdb::PgPool) {
         let waiting = async {
             loop {
-                let waiting: i64 = sqlx::query_scalar(
+                let waiting: i64 = pgdb::query_scalar(
                     "SELECT count(*) FROM pg_stat_activity \
                      WHERE datname = current_database() AND wait_event_type = 'Lock'",
                 )
@@ -3081,8 +3081,8 @@ mod tests {
     /// the user, a repeat add reports nothing; the first remove reports the user,
     /// a repeat remove reports nothing. The assignment is visible in the merged
     /// members listing in between.
-    #[sqlx::test]
-    async fn user_role_assignments_add_remove_idempotent(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn user_role_assignments_add_remove_idempotent(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = make_project(&state).await;
         let role = create_managed_role(&state, &project_id, "R").await;
@@ -3162,8 +3162,8 @@ mod tests {
 
     /// Provision-then-assign: assigning an unknown user is rejected with
     /// `RoleAssignmentUserNotFound` (→404) as a typed error.
-    #[sqlx::test]
-    async fn user_role_assignments_add_unknown_user_rejected(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn user_role_assignments_add_unknown_user_rejected(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = make_project(&state).await;
         let role = create_managed_role(&state, &project_id, "R").await;
@@ -3191,8 +3191,8 @@ mod tests {
     /// and the valid user is NOT partially assigned (the single-statement insert
     /// is gated on the whole batch being valid, so nothing is written on the
     /// error path).
-    #[sqlx::test]
-    async fn user_role_assignments_add_partial_invalid_writes_nothing(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn user_role_assignments_add_partial_invalid_writes_nothing(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = make_project(&state).await;
         let role = create_managed_role(&state, &project_id, "R").await;
@@ -3240,8 +3240,8 @@ mod tests {
 
     /// Assigning to a role that does not exist in the project is rejected with
     /// `RoleIdNotFoundInProject` (→404).
-    #[sqlx::test]
-    async fn user_role_assignments_add_unknown_role_rejected(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn user_role_assignments_add_unknown_role_rejected(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = make_project(&state).await;
         let user_id = UserId::new_unchecked("oidc", "alice");
@@ -3264,8 +3264,8 @@ mod tests {
     /// A user cannot be manually assigned to an externally-provided (e.g. LDAP)
     /// role — its membership is provider-driven. Rejected with
     /// `RoleNotManuallyAssignable`.
-    #[sqlx::test]
-    async fn user_role_assignments_add_external_role_rejected(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn user_role_assignments_add_external_role_rejected(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = make_project(&state).await;
         let ext_role = create_external_role(&state, &project_id, "ldap", "group-x").await;
@@ -3287,8 +3287,8 @@ mod tests {
 
     /// Empty input still validates the role (consistent with `add_role_members`):
     /// adding to an unknown role with no members is a 404, not a silent success.
-    #[sqlx::test]
-    async fn user_role_assignments_add_empty_still_validates_role(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn user_role_assignments_add_empty_still_validates_role(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = make_project(&state).await;
         let arc_project: ArcProjectId = Arc::new(project_id.clone());
@@ -3321,8 +3321,8 @@ mod tests {
     /// Duplicate user ids in one request insert one row and are reported once.
     /// Dedup lives in the backend-independent `*Ops` layer, so this goes through
     /// the `*Ops` method (not the storage free fn, which trusts a unique set).
-    #[sqlx::test]
-    async fn user_role_assignments_add_deduplicates(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn user_role_assignments_add_deduplicates(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = make_project(&state).await;
         let role = create_managed_role(&state, &project_id, "R").await;
@@ -3348,8 +3348,8 @@ mod tests {
     /// Duplicate user ids in one remove request delete the row once and are
     /// reported once. Dedup lives in the `*Ops` layer (like the add path), so this
     /// goes through the `*Ops` method, not the storage free fn.
-    #[sqlx::test]
-    async fn user_role_assignments_remove_deduplicates(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn user_role_assignments_remove_deduplicates(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = make_project(&state).await;
         let role = create_managed_role(&state, &project_id, "R").await;
@@ -3387,8 +3387,8 @@ mod tests {
     /// Deleting a user removes their role assignments (matching the OpenFGA
     /// authorizer): `delete_user` returns the affected roles, and the user no
     /// longer appears as a member.
-    #[sqlx::test]
-    async fn delete_user_removes_role_assignments(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn delete_user_removes_role_assignments(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = make_project(&state).await;
         let role = create_managed_role(&state, &project_id, "R").await;
@@ -3456,8 +3456,8 @@ mod tests {
     /// `remove_user_role_assignments_and_invalidate` evicts the user's cached
     /// effective-roles entry, so a subsequent read on this instance reflects the
     /// change immediately.
-    #[sqlx::test]
-    async fn user_role_assignments_and_invalidate_evicts_cache(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn user_role_assignments_and_invalidate_evicts_cache(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = make_project(&state).await;
         let role = create_managed_role(&state, &project_id, "R").await;
@@ -3508,8 +3508,8 @@ mod tests {
     /// External provider sync must refuse the reserved `system`/`lakekeeper`
     /// providers (they are catalog-managed). Enforced in the backend-independent
     /// `*Ops` layer, so it holds for every sync entry point.
-    #[sqlx::test]
-    async fn sync_rejects_reserved_providers(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn sync_rejects_reserved_providers(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = make_project(&state).await;
         let user_id = Arc::new(UserId::new_unchecked("oidc", "alice"));
@@ -3561,8 +3561,8 @@ mod tests {
     /// `list_direct_user_roles_page` keyset-paginates a user's direct role assignments:
     /// each assigned role appears exactly once across pages, page sizes are exact,
     /// and the final page carries no continuation token.
-    #[sqlx::test]
-    async fn list_direct_user_roles_page_paginates(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn list_direct_user_roles_page_paginates(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = make_project(&state).await;
         let provider = RoleProviderId::new_unchecked("ldap");
@@ -3691,8 +3691,8 @@ mod tests {
     /// user is deleted between page 1 and page 2 (a race, or a forged token for a
     /// since-deleted user), the empty page 2 must still resolve to `None` (the
     /// handler 404s) rather than a `Some(empty page)` that hides the deletion.
-    #[sqlx::test]
-    async fn page_1_exists_user_deleted_page_2_should_404(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn page_1_exists_user_deleted_page_2_should_404(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = make_project(&state).await;
         let provider = RoleProviderId::new_unchecked("ldap");
@@ -3770,8 +3770,8 @@ mod tests {
     /// of either kind appears exactly once across pages — including across the
     /// user/role type boundary mid-pagination — and the union equals the inserted
     /// set.
-    #[sqlx::test]
-    async fn list_direct_role_members_page_merges_users_and_roles(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn list_direct_role_members_page_merges_users_and_roles(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = make_project(&state).await;
         let parent = create_managed_role(&state, &project_id, "R").await;
@@ -3850,8 +3850,8 @@ mod tests {
 
     /// `?type=` restricts the merged listing to one member kind: `User` returns
     /// only user members, `Role` only member roles.
-    #[sqlx::test]
-    async fn list_direct_role_members_page_type_filter(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn list_direct_role_members_page_type_filter(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = make_project(&state).await;
         let parent = create_managed_role(&state, &project_id, "R").await;
@@ -3933,8 +3933,8 @@ mod tests {
 
     /// Project scoping: listing members of a role while passing a different
     /// project's id returns nothing — the role does not belong to that project.
-    #[sqlx::test]
-    async fn list_direct_role_members_page_scoped_to_project(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn list_direct_role_members_page_scoped_to_project(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_a = make_project(&state).await;
         let project_b = make_project(&state).await;
@@ -3984,8 +3984,8 @@ mod tests {
 
     /// `list_direct_user_roles_page` is project-scoped: a user assigned to roles in two
     /// projects sees only the roles of the requested project.
-    #[sqlx::test]
-    async fn list_direct_user_roles_page_scoped_to_project(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn list_direct_user_roles_page_scoped_to_project(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_a = make_project(&state).await;
         let project_b = make_project(&state).await;
@@ -4033,8 +4033,8 @@ mod tests {
     /// `list_direct_role_member_of_page` keyset-paginates the direct roles a role is a
     /// member of: each appears once across pages, the final non-empty page still
     /// carries a token, and the drained page is empty with no token.
-    #[sqlx::test]
-    async fn list_direct_role_member_of_page_paginates(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn list_direct_role_member_of_page_paginates(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = make_project(&state).await;
         let child = create_managed_role(&state, &project_id, "child").await;
@@ -4125,8 +4125,8 @@ mod tests {
 
     // ── role_membership graph ──────────────────────────────────────────────
 
-    #[sqlx::test]
-    async fn role_membership_add_is_idempotent(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn role_membership_add_is_idempotent(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = make_project(&state).await;
         let parent = create_managed_role(&state, &project_id, "parent").await;
@@ -4180,8 +4180,8 @@ mod tests {
         );
     }
 
-    #[sqlx::test]
-    async fn role_membership_direct_cycle_rejected(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn role_membership_direct_cycle_rejected(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = make_project(&state).await;
         let a = create_managed_role(&state, &project_id, "a").await;
@@ -4211,8 +4211,8 @@ mod tests {
         assert_eq!(cycle.member_role_id, a);
     }
 
-    #[sqlx::test]
-    async fn role_membership_self_cycle_rejected(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn role_membership_self_cycle_rejected(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = make_project(&state).await;
         let a = create_managed_role(&state, &project_id, "a").await;
@@ -4231,8 +4231,8 @@ mod tests {
         assert_eq!(cycle.member_role_id, a);
     }
 
-    #[sqlx::test]
-    async fn role_membership_transitive_cycle_rejected(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn role_membership_transitive_cycle_rejected(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = make_project(&state).await;
         let a = create_managed_role(&state, &project_id, "a").await;
@@ -4269,8 +4269,8 @@ mod tests {
     /// A chain whose longest path through the new edge is *exactly* `max_depth`
     /// edges is allowed. With `max_depth = 3`: r0→r1→r2 already exists (2 edges),
     /// adding r2→r3 makes the longest chain r0→r1→r2→r3 = 3 edges = the limit.
-    #[sqlx::test]
-    async fn role_membership_depth_at_limit_allowed(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn role_membership_depth_at_limit_allowed(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = make_project(&state).await;
         let r0 = create_managed_role(&state, &project_id, "r0").await;
@@ -4304,8 +4304,8 @@ mod tests {
 
     /// One edge deeper than the limit is rejected. With `max_depth = 3`:
     /// r0→r1→r2→r3 already exists (3 edges); adding r3→r4 would make a 4-edge chain.
-    #[sqlx::test]
-    async fn role_membership_depth_exceeded(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn role_membership_depth_exceeded(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = make_project(&state).await;
         let r0 = create_managed_role(&state, &project_id, "r0").await;
@@ -4349,8 +4349,8 @@ mod tests {
     /// neither side alone exceeds it: the parent has 1 edge above it (g→p) and the
     /// member has 2 edges below it (m→m1→m2). Adding p→m makes the longest chain
     /// g→p→m→m1→m2 = 4 edges, so it must be rejected even though each side is small.
-    #[sqlx::test]
-    async fn role_membership_depth_counts_both_directions(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn role_membership_depth_counts_both_directions(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = make_project(&state).await;
         let g = create_managed_role(&state, &project_id, "g").await;
@@ -4397,8 +4397,8 @@ mod tests {
     /// `[shallow, deep]` to a parent rejects because `deep` has a 2-edge subtree
     /// (`deep→d1→d2`), so `p→deep→d1→d2` = 3 edges; `p→shallow` (1 edge) is fine
     /// but must not be persisted either.
-    #[sqlx::test]
-    async fn role_membership_depth_batch_is_all_or_nothing(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn role_membership_depth_batch_is_all_or_nothing(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = make_project(&state).await;
         let p = create_managed_role(&state, &project_id, "p").await;
@@ -4452,8 +4452,8 @@ mod tests {
     /// (`PostgresBackend::add_role_members`), which reads
     /// `CONFIG.role.max_nesting_depth` — proving the config is wired end-to-end,
     /// not just the free fn. A 10-edge chain is allowed; the 11th edge is rejected.
-    #[sqlx::test]
-    async fn role_membership_default_depth_enforced_via_trait_path(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn role_membership_default_depth_enforced_via_trait_path(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = make_project(&state).await;
         let mut roles = Vec::new();
@@ -4491,8 +4491,8 @@ mod tests {
     /// `max_depth = 0` disables role nesting entirely: any role→role edge is a
     /// 1-edge chain (`0 + 1 + 0 > 0`), so it is rejected. This is the documented
     /// flat-roles-only policy — `0` is a valid configured value, not clamped away.
-    #[sqlx::test]
-    async fn role_membership_depth_zero_disables_nesting(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn role_membership_depth_zero_disables_nesting(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = make_project(&state).await;
         let p = create_managed_role(&state, &project_id, "p").await;
@@ -4519,8 +4519,8 @@ mod tests {
     /// because a chain that skips one stops resolving there. The seed role is excluded — the
     /// caller already has it — and a role nested in nothing yields an empty set rather than
     /// an error, which is what makes the common case free of special handling.
-    #[sqlx::test]
-    async fn role_ancestors_are_the_whole_chain_flattened(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn role_ancestors_are_the_whole_chain_flattened(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = make_project(&state).await;
         let grandparent = create_managed_role(&state, &project_id, "grandparent").await;
@@ -4591,8 +4591,8 @@ mod tests {
     /// A role can be a member of several roles at the same level, and two roles can share an
     /// ancestor. Both are what "flat set" means; a chain test cannot tell a correct
     /// implementation from one that follows a single parent per level.
-    #[sqlx::test]
-    async fn role_ancestors_cover_multiple_parents_and_a_shared_ancestor(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn role_ancestors_cover_multiple_parents_and_a_shared_ancestor(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = make_project(&state).await;
         let arc_project_id: ArcProjectId = Arc::new(project_id.clone());
@@ -4644,8 +4644,8 @@ mod tests {
     ///
     /// The empty answer is the documented precondition: it cannot be told apart from a role
     /// nested in nothing, which is safe only because callers pass roles they already resolved.
-    #[sqlx::test]
-    async fn role_ancestors_handle_unknown_and_repeated_seeds(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn role_ancestors_handle_unknown_and_repeated_seeds(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = make_project(&state).await;
         let arc_project_id: ArcProjectId = Arc::new(project_id.clone());
@@ -4677,8 +4677,8 @@ mod tests {
         );
     }
 
-    #[sqlx::test]
-    async fn effective_roles_resolve_ancestor_closure_depth_3(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn effective_roles_resolve_ancestor_closure_depth_3(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = make_project(&state).await;
         let grandparent = create_managed_role(&state, &project_id, "grandparent").await;
@@ -4747,8 +4747,8 @@ mod tests {
     /// log, NOT the per-(user, project, provider) `role_assignment_sync` log that
     /// `provider_sync_times` reads from. Hence `provider_sync_times` is exactly
     /// empty.
-    #[sqlx::test]
-    async fn effective_roles_transitive_roles_add_no_phantom_sync_times(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn effective_roles_transitive_roles_add_no_phantom_sync_times(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = make_project(&state).await;
         let grandparent = create_managed_role(&state, &project_id, "grandparent").await;
@@ -4809,8 +4809,8 @@ mod tests {
         );
     }
 
-    #[sqlx::test]
-    async fn role_membership_remove_is_idempotent(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn role_membership_remove_is_idempotent(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = make_project(&state).await;
         let parent = create_managed_role(&state, &project_id, "parent").await;
@@ -4886,8 +4886,8 @@ mod tests {
         assert_eq!(second.removed, Vec::<RoleId>::new());
     }
 
-    #[sqlx::test]
-    async fn role_membership_cross_project_rejected(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn role_membership_cross_project_rejected(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_a = make_project(&state).await;
         let project_b = make_project(&state).await;
@@ -4910,8 +4910,8 @@ mod tests {
         assert_eq!(e.project_id.as_ref(), project_a.as_ref());
     }
 
-    #[sqlx::test]
-    async fn role_membership_external_provider_member_rejected(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn role_membership_external_provider_member_rejected(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = make_project(&state).await;
         let parent = create_managed_role(&state, &project_id, "parent").await;
@@ -4933,8 +4933,8 @@ mod tests {
         assert_eq!(e.provider_id, RoleProviderId::new_unchecked("ldap"));
     }
 
-    #[sqlx::test]
-    async fn role_membership_add_dedups_batch(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn role_membership_add_dedups_batch(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = make_project(&state).await;
         let parent = create_managed_role(&state, &project_id, "parent").await;
@@ -4964,8 +4964,8 @@ mod tests {
         assert_eq!(members, HashSet::from([b, c]));
     }
 
-    #[sqlx::test]
-    async fn role_membership_list_parents_direct(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn role_membership_list_parents_direct(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = make_project(&state).await;
         let parent1 = create_managed_role(&state, &project_id, "parent1").await;
@@ -4997,8 +4997,8 @@ mod tests {
         assert_eq!(parents, HashSet::from([parent1, parent2]));
     }
 
-    #[sqlx::test]
-    async fn role_membership_parent_not_found_rejected(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn role_membership_parent_not_found_rejected(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = make_project(&state).await;
         let member = create_managed_role(&state, &project_id, "member").await;
@@ -5019,8 +5019,8 @@ mod tests {
         assert_eq!(e.role_id, missing_parent);
     }
 
-    #[sqlx::test]
-    async fn role_membership_add_empty_members_still_validates_parent(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn role_membership_add_empty_members_still_validates_parent(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = make_project(&state).await;
         let missing_parent = RoleId::new_random();
@@ -5040,8 +5040,8 @@ mod tests {
         assert_eq!(e.role_id, missing_parent);
     }
 
-    #[sqlx::test]
-    async fn role_membership_empty_input_is_noop(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn role_membership_empty_input_is_noop(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = make_project(&state).await;
         let parent = create_managed_role(&state, &project_id, "parent").await;
@@ -5070,8 +5070,8 @@ mod tests {
         );
     }
 
-    #[sqlx::test]
-    async fn edge_change_invalidates_deep_descendant_user(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn edge_change_invalidates_deep_descendant_user(pool: pgdb::PgPool) {
         // top <- mid <- leaf; user assigned to leaf. Adding the top<-mid edge must
         // invalidate the user even though they are a DEPTH-2 descendant of `mid`,
         // exercising the recursive descendant closure (not just depth-1).
@@ -5149,8 +5149,8 @@ mod tests {
         );
     }
 
-    #[sqlx::test]
-    async fn role_membership_remove_and_invalidate_evicts(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn role_membership_remove_and_invalidate_evicts(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = make_project(&state).await;
         let parent = create_managed_role(&state, &project_id, "parent").await;
@@ -5217,8 +5217,8 @@ mod tests {
         );
     }
 
-    #[sqlx::test]
-    async fn role_membership_add_lock_timeout(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn role_membership_add_lock_timeout(pool: pgdb::PgPool) {
         // Hold the per-project advisory lock on a separate connection, then a
         // concurrent `add_role_members` must wait `lock_timeout` (3s) and fail
         // with the typed `RoleMembershipLockTimeout` rather than hang.
@@ -5231,7 +5231,7 @@ mod tests {
         // Holder: open a transaction on its own connection and grab the exact
         // same project lock key the impl uses, keeping it held.
         let mut holder = pool.begin().await.unwrap();
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, $2))")
+        pgdb::query("SELECT pg_advisory_xact_lock(hashtextextended($1, $2))")
             .bind(arc_project_id.as_str())
             .bind(super::ROLE_MEMBERSHIP_LOCK_SEED)
             .execute(&mut *holder)
@@ -5256,8 +5256,8 @@ mod tests {
 
     // ── sync_role_members_by_ident ─────────────────────────────────────────
 
-    #[sqlx::test]
-    async fn role_members_initial_sync(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn role_members_initial_sync(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = make_project(&state).await;
         let role_ident = Arc::new(RoleIdent::new_unchecked("ldap", "group-engineers"));
@@ -5298,8 +5298,8 @@ mod tests {
         assert!(list.last_synced_at.is_some());
     }
 
-    #[sqlx::test]
-    async fn role_members_incremental_add_and_remove(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn role_members_incremental_add_and_remove(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = make_project(&state).await;
         let role_ident = Arc::new(RoleIdent::new_unchecked("ldap", "group-ops"));
@@ -5351,8 +5351,8 @@ mod tests {
         assert!(!member_ids.contains(&u1));
     }
 
-    #[sqlx::test]
-    async fn role_members_empty_clears_all(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn role_members_empty_clears_all(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = make_project(&state).await;
         let role_ident = Arc::new(RoleIdent::new_unchecked("ldap", "group-empty"));
@@ -5398,8 +5398,8 @@ mod tests {
         );
     }
 
-    #[sqlx::test]
-    async fn role_members_idempotent(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn role_members_idempotent(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = make_project(&state).await;
         let role_ident = Arc::new(RoleIdent::new_unchecked("ldap", "group-stable"));
@@ -5428,8 +5428,8 @@ mod tests {
         assert_eq!(list.members.len(), 1);
     }
 
-    #[sqlx::test]
-    async fn role_members_updates_role_name_on_sync(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn role_members_updates_role_name_on_sync(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = make_project(&state).await;
         let role_ident = Arc::new(RoleIdent::new_unchecked("ldap", "group-renamed"));
@@ -5470,8 +5470,8 @@ mod tests {
     /// not be written (no `updated_at` bump).  The `updated_at` trigger fires
     /// only when a row is actually written, so comparing timestamps before and
     /// after an identical re-sync is the precise observable test.
-    #[sqlx::test]
-    async fn role_members_no_write_when_role_unchanged(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn role_members_no_write_when_role_unchanged(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = make_project(&state).await;
         let role_ident = Arc::new(RoleIdent::new_unchecked("ldap", "group-stable-role"));
@@ -5495,7 +5495,7 @@ mod tests {
         // updated_at is NULL after INSERT (trigger only fires on UPDATE), so we
         // use version (BIGINT NOT NULL DEFAULT 0) which increments on every
         // actual write and stays at 0 when the ON CONFLICT WHERE skips the update.
-        let version_after_first: i64 = sqlx::query_scalar!(
+        let version_after_first: i64 = pgdb::query_scalar!(
             r#"SELECT version FROM "role" WHERE id = $1"#,
             *first.role_id,
         )
@@ -5521,7 +5521,7 @@ mod tests {
         assert_eq!(second.added.len(), 0);
         assert_eq!(second.removed.len(), 0);
 
-        let version_after_second: i64 = sqlx::query_scalar!(
+        let version_after_second: i64 = pgdb::query_scalar!(
             r#"SELECT version FROM "role" WHERE id = $1"#,
             *first.role_id,
         )
@@ -5536,8 +5536,8 @@ mod tests {
     }
 
     /// Counter-test: when the role name changes, `updated_at` MUST advance.
-    #[sqlx::test]
-    async fn role_members_write_when_role_name_changes(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn role_members_write_when_role_name_changes(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = make_project(&state).await;
         let role_ident = Arc::new(RoleIdent::new_unchecked("ldap", "group-changing-name"));
@@ -5556,7 +5556,7 @@ mod tests {
         .unwrap();
         t.commit().await.unwrap();
 
-        let version_before: i64 = sqlx::query_scalar!(
+        let version_before: i64 = pgdb::query_scalar!(
             r#"SELECT version FROM "role" WHERE id = $1"#,
             *first.role_id,
         )
@@ -5577,7 +5577,7 @@ mod tests {
         .unwrap();
         t.commit().await.unwrap();
 
-        let version_after: i64 = sqlx::query_scalar!(
+        let version_after: i64 = pgdb::query_scalar!(
             r#"SELECT version FROM "role" WHERE id = $1"#,
             *first.role_id,
         )
@@ -5591,8 +5591,8 @@ mod tests {
         );
     }
 
-    #[sqlx::test]
-    async fn role_members_empty_from_start(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn role_members_empty_from_start(pool: pgdb::PgPool) {
         // First sync is empty — member_changes returns 0 rows; tests that
         // added_ids! / removed_ids! / role_id! / synced_at! are all non-null.
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
@@ -5625,8 +5625,8 @@ mod tests {
         );
     }
 
-    #[sqlx::test]
-    async fn role_members_empty_twice(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn role_members_empty_twice(pool: pgdb::PgPool) {
         // Two consecutive empty syncs — second sync has 0 rows in member_changes.
         // Core invariant: `last_synced_at` returned by the list function must
         // be present and must strictly advance on every sync, even when the
@@ -5712,8 +5712,8 @@ mod tests {
 
     /// Both list functions return `None` when no role with the given ident / id
     /// exists in the database.
-    #[sqlx::test]
-    async fn list_role_by_ident_returns_none_for_unknown(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn list_role_by_ident_returns_none_for_unknown(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = make_project(&state).await;
         let role_ident = RoleIdent::new_unchecked("ldap", "does-not-exist");
@@ -5727,8 +5727,8 @@ mod tests {
         );
     }
 
-    #[sqlx::test]
-    async fn list_role_by_id_returns_none_for_unknown(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn list_role_by_id_returns_none_for_unknown(pool: pgdb::PgPool) {
         let pool2 = pool.clone();
         let result = list_role_assignments_for_role(RoleId::new(Uuid::new_v4()), &pool2)
             .await
@@ -5741,8 +5741,8 @@ mod tests {
 
     /// Listing by ID and listing by ident return equivalent results: same
     /// `role_id`, same members, same `last_synced_at`.
-    #[sqlx::test]
-    async fn list_role_by_id_matches_list_by_ident(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn list_role_by_id_matches_list_by_ident(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = make_project(&state).await;
         let role_ident = Arc::new(RoleIdent::new_unchecked("ldap", "group-engineers"));
@@ -5784,8 +5784,8 @@ mod tests {
 
     /// `last_synced_at` on the list result must equal the `synced_at` returned
     /// by the most recent sync call.
-    #[sqlx::test]
-    async fn list_role_last_synced_at_matches_sync_result(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn list_role_last_synced_at_matches_sync_result(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = make_project(&state).await;
         let role_ident = Arc::new(RoleIdent::new_unchecked("ldap", "group-timed"));
@@ -5846,8 +5846,8 @@ mod tests {
 
     // ── sync_user_role_assignments_by_provider ─────────────────────────────
 
-    #[sqlx::test]
-    async fn user_assignments_initial_sync(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn user_assignments_initial_sync(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = make_project(&state).await;
         let provider = RoleProviderId::new_unchecked("oidc");
@@ -5897,8 +5897,8 @@ mod tests {
         assert_eq!(list.provider_sync_times[0].provider_id, provider);
     }
 
-    #[sqlx::test]
-    async fn user_assignments_incremental_add_and_remove(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn user_assignments_incremental_add_and_remove(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = make_project(&state).await;
         let provider = RoleProviderId::new_unchecked("oidc");
@@ -5978,8 +5978,8 @@ mod tests {
         assert!(!source_ids.contains("admin"));
     }
 
-    #[sqlx::test]
-    async fn user_assignments_empty_removes_all(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn user_assignments_empty_removes_all(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = make_project(&state).await;
         let provider = RoleProviderId::new_unchecked("oidc");
@@ -6041,8 +6041,8 @@ mod tests {
         assert_eq!(list.provider_sync_times[0].provider_id, provider);
     }
 
-    #[sqlx::test]
-    async fn user_assignments_isolates_by_provider(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn user_assignments_isolates_by_provider(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = make_project(&state).await;
         let provider_a = RoleProviderId::new_unchecked("ldap");
@@ -6118,8 +6118,8 @@ mod tests {
         assert_eq!(list.roles[0].role_ident.provider_id(), &provider_b);
     }
 
-    #[sqlx::test]
-    async fn user_assignments_isolates_by_project(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn user_assignments_isolates_by_project(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let p1 = make_project(&state).await;
         let p2 = make_project(&state).await;
@@ -6173,8 +6173,8 @@ mod tests {
         assert_eq!(*list.roles[0].project_id, p2);
     }
 
-    #[sqlx::test]
-    async fn user_assignments_empty_from_start(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn user_assignments_empty_from_start(pool: pgdb::PgPool) {
         // First sync with no roles — assignment_changes returns 0 rows; tests
         // that added_ids! / removed_ids! / synced_at! are all non-null.
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
@@ -6222,8 +6222,8 @@ mod tests {
         assert_eq!(list.provider_sync_times[0].provider_id, provider);
     }
 
-    #[sqlx::test]
-    async fn user_assignments_empty_twice(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn user_assignments_empty_twice(pool: pgdb::PgPool) {
         // Two consecutive empty syncs — second sync has 0 rows in assignment_changes.
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = make_project(&state).await;
@@ -6321,8 +6321,8 @@ mod tests {
 
     /// When the role's name and description are unchanged, the role row must
     /// not be written (no `updated_at` bump).
-    #[sqlx::test]
-    async fn user_assignments_no_write_when_role_unchanged(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn user_assignments_no_write_when_role_unchanged(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = make_project(&state).await;
         let provider = RoleProviderId::new_unchecked("oidc");
@@ -6347,7 +6347,7 @@ mod tests {
 
         let role_id = *first.added[0];
         let version_after_first: i64 =
-            sqlx::query_scalar!(r#"SELECT version FROM "role" WHERE id = $1"#, role_id,)
+            pgdb::query_scalar!(r#"SELECT version FROM "role" WHERE id = $1"#, role_id,)
                 .fetch_one(&pool)
                 .await
                 .unwrap();
@@ -6369,7 +6369,7 @@ mod tests {
         t.commit().await.unwrap();
 
         let version_after_second: i64 =
-            sqlx::query_scalar!(r#"SELECT version FROM "role" WHERE id = $1"#, role_id,)
+            pgdb::query_scalar!(r#"SELECT version FROM "role" WHERE id = $1"#, role_id,)
                 .fetch_one(&pool)
                 .await
                 .unwrap();
@@ -6381,8 +6381,8 @@ mod tests {
     }
 
     /// Counter-test: when the role name changes, `updated_at` MUST advance.
-    #[sqlx::test]
-    async fn user_assignments_write_when_role_name_changes(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn user_assignments_write_when_role_name_changes(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = make_project(&state).await;
         let provider = RoleProviderId::new_unchecked("oidc");
@@ -6407,7 +6407,7 @@ mod tests {
 
         let role_id = *first.added[0];
         let version_before: i64 =
-            sqlx::query_scalar!(r#"SELECT version FROM "role" WHERE id = $1"#, role_id,)
+            pgdb::query_scalar!(r#"SELECT version FROM "role" WHERE id = $1"#, role_id,)
                 .fetch_one(&pool)
                 .await
                 .unwrap();
@@ -6428,7 +6428,7 @@ mod tests {
         t.commit().await.unwrap();
 
         let version_after: i64 =
-            sqlx::query_scalar!(r#"SELECT version FROM "role" WHERE id = $1"#, role_id,)
+            pgdb::query_scalar!(r#"SELECT version FROM "role" WHERE id = $1"#, role_id,)
                 .fetch_one(&pool)
                 .await
                 .unwrap();
@@ -6444,8 +6444,8 @@ mod tests {
     /// `all_roles` must include roles from *all* providers, not just the one
     /// being synced.  This is the core invariant that lets the trait's default
     /// impl build `ListUserRoleAssignmentsResult` without an extra DB query.
-    #[sqlx::test]
-    async fn user_assignments_all_roles_across_providers(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn user_assignments_all_roles_across_providers(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = make_project(&state).await;
         let provider_a = RoleProviderId::new_unchecked("ldap");
@@ -6507,8 +6507,8 @@ mod tests {
     }
 
     /// After clearing `provider_a`'s roles, `all_roles` must still contain `provider_b`'s roles — clearing one provider must not affect others.
-    #[sqlx::test]
-    async fn user_assignments_all_roles_after_clear_one_provider(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn user_assignments_all_roles_after_clear_one_provider(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = make_project(&state).await;
         let provider_a = RoleProviderId::new_unchecked("ldap");
@@ -6600,8 +6600,8 @@ mod tests {
     ///   * Because the edge change invalidated the entry, the second call
     ///     re-fetches from the DB, yielding a fresh, pointer-distinct `Arc`
     ///     whose effective set has grown to `{child, parent}`.
-    #[sqlx::test]
-    async fn edge_change_invalidates_descendant_member_users(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn edge_change_invalidates_descendant_member_users(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = make_project(&state).await;
         let parent = create_managed_role(&state, &project_id, "parent").await;
@@ -6670,8 +6670,8 @@ mod tests {
 
     /// A rebind that waits for an assignment to its role records the assigned user: it
     /// reads the role's users after the lock it waited on.
-    #[sqlx::test]
-    async fn a_rebind_records_a_user_assigned_while_it_waits(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn a_rebind_records_a_user_assigned_while_it_waits(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = make_project(&state).await;
         let arc_project: ArcProjectId = Arc::new(project_id.clone());
@@ -6734,8 +6734,8 @@ mod tests {
 
     /// A project delete that waits for a sync into the project records the synced user: it
     /// reads the sync records after the lock it waited on.
-    #[sqlx::test]
-    async fn a_project_delete_records_a_user_synced_while_it_waits(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn a_project_delete_records_a_user_synced_while_it_waits(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = make_project(&state).await;
         let user_id = Arc::new(UserId::new_unchecked("oidc", "project-delete-wait"));
@@ -6780,15 +6780,15 @@ mod tests {
     }
 
     /// Make every commit of a transaction that ran `operation` on `table` fail.
-    async fn fail_commits(pool: &sqlx::PgPool, table: &str, operation: &str) {
-        sqlx::query(
+    async fn fail_commits(pool: &pgdb::PgPool, table: &str, operation: &str) {
+        pgdb::query(
             "CREATE OR REPLACE FUNCTION test_fail_commit() RETURNS trigger LANGUAGE plpgsql AS \
              $$ BEGIN RAISE EXCEPTION 'commit refused by the test'; END $$",
         )
         .execute(pool)
         .await
         .unwrap();
-        sqlx::query(sqlx::AssertSqlSafe(format!(
+        pgdb::query(pgdb::AssertSqlSafe(format!(
             "CREATE CONSTRAINT TRIGGER test_fail_commit AFTER {operation} ON {table} \
              DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION test_fail_commit()"
         )))
@@ -6803,8 +6803,8 @@ mod tests {
 
     /// A sync whose commit fails removes the user's cached entry: a commit error can
     /// hide a commit that landed, so the next read loads from the database.
-    #[sqlx::test]
-    async fn a_sync_whose_commit_fails_removes_the_cached_entry(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn a_sync_whose_commit_fails_removes_the_cached_entry(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = make_project(&state).await;
         let provider = RoleProviderId::new_unchecked("ldap");
@@ -6838,8 +6838,8 @@ mod tests {
     }
 
     /// A member removal whose commit fails removes the member's cached entry.
-    #[sqlx::test]
-    async fn a_member_removal_whose_commit_fails_removes_the_cached_entry(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn a_member_removal_whose_commit_fails_removes_the_cached_entry(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = make_project(&state).await;
         let arc_project: ArcProjectId = Arc::new(project_id.clone());
@@ -6883,8 +6883,8 @@ mod tests {
 
     /// Direct assignments only: a role the user reaches through nesting is absent, and
     /// each row carries its project.
-    #[sqlx::test]
-    async fn direct_role_assignments_leave_out_nesting_parents(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn direct_role_assignments_leave_out_nesting_parents(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let user = UserId::new_unchecked("oidc", "test-user-direct-rows");
         provision_user(&state, &user, "Test User Direct Rows").await;
@@ -6945,8 +6945,8 @@ mod tests {
     }
 
     /// The user's stored name and whether the row is soft-deleted.
-    async fn user_row(pool: &sqlx::PgPool, user_id: &UserId) -> (Option<String>, bool) {
-        let row = sqlx::query!(
+    async fn user_row(pool: &pgdb::PgPool, user_id: &UserId) -> (Option<String>, bool) {
+        let row = pgdb::query!(
             r#"SELECT name, deleted_at IS NOT NULL AS "deleted!" FROM users WHERE id = $1"#,
             user_id.to_string(),
         )
@@ -6987,8 +6987,8 @@ mod tests {
         sync_records: Vec<SyncRecordState>,
     }
 
-    async fn sync_rows(pool: &sqlx::PgPool, user_id: &UserId, project_id: &ProjectId) -> SyncRows {
-        let user = sqlx::query_as(
+    async fn sync_rows(pool: &pgdb::PgPool, user_id: &UserId, project_id: &ProjectId) -> SyncRows {
+        let user = pgdb::query_as(
             "SELECT name, email, last_updated_with::text, deleted_at IS NOT NULL, updated_at \
              FROM users WHERE id = $1",
         )
@@ -6996,7 +6996,7 @@ mod tests {
         .fetch_optional(pool)
         .await
         .unwrap();
-        let roles = sqlx::query_as(
+        let roles = pgdb::query_as(
             r#"SELECT provider_id, source_id, id, name, updated_at FROM "role"
                WHERE project_id = $1 ORDER BY provider_id, source_id"#,
         )
@@ -7004,14 +7004,14 @@ mod tests {
         .fetch_all(pool)
         .await
         .unwrap();
-        let assignments = sqlx::query_scalar(
+        let assignments = pgdb::query_scalar(
             "SELECT role_id FROM role_assignment WHERE user_id = $1 ORDER BY role_id",
         )
         .bind(user_id.to_string())
         .fetch_all(pool)
         .await
         .unwrap();
-        let sync_records = sqlx::query_as(
+        let sync_records = pgdb::query_as(
             "SELECT project_id, provider_id, synced_at FROM role_assignment_sync \
              WHERE user_id = $1 ORDER BY project_id, provider_id",
         )
@@ -7102,8 +7102,8 @@ mod tests {
 
     /// A sync for another user with a sync record refreshes it like a caller
     /// sync: it converges the assignments, updates the user and stamps the record.
-    #[sqlx::test]
-    async fn other_user_sync_refreshes_an_existing_record(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn other_user_sync_refreshes_an_existing_record(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = make_project(&state).await;
         let provider = RoleProviderId::new_unchecked("ldap");
@@ -7131,7 +7131,7 @@ mod tests {
         t.commit().await.unwrap();
         let group_1_id = seeded.requested_roles[0].role_id;
         let group_2_id = seeded.requested_roles[1].role_id;
-        sqlx::query(
+        pgdb::query(
             "UPDATE role_assignment_sync SET synced_at = '2020-01-01T00:00:00Z' WHERE user_id = $1",
         )
         .bind(user_id.to_string())
@@ -7195,8 +7195,8 @@ mod tests {
 
     /// A sync for another user who has sync records, but none for this project and
     /// provider, writes nothing.
-    #[sqlx::test]
-    async fn other_user_sync_without_a_record_for_the_provider_writes_nothing(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn other_user_sync_without_a_record_for_the_provider_writes_nothing(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = make_project(&state).await;
         let other_project_id = make_project(&state).await;
@@ -7248,8 +7248,8 @@ mod tests {
 
     /// A sync for another user who does not exist creates no user, no role, no
     /// assignment and no sync record.
-    #[sqlx::test]
-    async fn other_user_sync_of_an_unknown_user_writes_nothing(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn other_user_sync_of_an_unknown_user_writes_nothing(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = make_project(&state).await;
         let provider = RoleProviderId::new_unchecked("ldap");
@@ -7280,9 +7280,9 @@ mod tests {
     /// A sync for another user whose record a role delete expired writes nothing:
     /// it recreates neither the deleted role nor its assignment, creates no role and
     /// writes no sync record.
-    #[sqlx::test]
+    #[pgdb::test]
     async fn other_user_sync_after_a_role_delete_expired_the_record_writes_nothing(
-        pool: sqlx::PgPool,
+        pool: pgdb::PgPool,
     ) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = make_project(&state).await;
@@ -7348,8 +7348,8 @@ mod tests {
 
     /// A sync for another user leaves a deleted user deleted and writes nothing: a
     /// deleted user has no sync record.
-    #[sqlx::test]
-    async fn other_user_sync_of_a_deleted_user_writes_nothing(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn other_user_sync_of_a_deleted_user_writes_nothing(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = make_project(&state).await;
         let provider = RoleProviderId::new_unchecked("ldap");
@@ -7406,8 +7406,8 @@ mod tests {
 
     /// A sync for another user leaves a deleted user deleted and writes nothing,
     /// even when a sync record of the user survives.
-    #[sqlx::test]
-    async fn other_user_sync_of_a_deleted_user_with_a_record_writes_nothing(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn other_user_sync_of_a_deleted_user_with_a_record_writes_nothing(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = make_project(&state).await;
         let provider = RoleProviderId::new_unchecked("ldap");
@@ -7434,7 +7434,7 @@ mod tests {
         let stale = chrono::DateTime::parse_from_rfc3339("2020-01-01T00:00:00Z")
             .unwrap()
             .with_timezone(&chrono::Utc);
-        sqlx::query(
+        pgdb::query(
             "INSERT INTO role_assignment_sync (user_id, project_id, provider_id, synced_at) \
              VALUES ($1, $2, $3, $4)",
         )
@@ -7481,8 +7481,8 @@ mod tests {
 
     /// A sync for another user without a sync record ends before its first write:
     /// it does not wait on a role row another transaction holds.
-    #[sqlx::test]
-    async fn other_user_sync_without_a_record_ends_before_locking_a_role(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn other_user_sync_without_a_record_ends_before_locking_a_role(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = make_project(&state).await;
         let provider = RoleProviderId::new_unchecked("ldap");
@@ -7539,8 +7539,8 @@ mod tests {
 
     /// The standalone sync for another user without a sync record commits nothing,
     /// returns `NoSyncRecord` and leaves the user's cached assignments untouched.
-    #[sqlx::test]
-    async fn standalone_other_user_sync_without_a_record_writes_nothing(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn standalone_other_user_sync_without_a_record_writes_nothing(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = make_project(&state).await;
         let provider = RoleProviderId::new_unchecked("ldap");
@@ -7578,8 +7578,8 @@ mod tests {
     /// A role delete that expires the user's record while a sync for another user
     /// runs, after the sync read the record, ends the sync with `NoSyncRecord` at
     /// its refresh of the record, and the sync writes nothing.
-    #[sqlx::test]
-    async fn other_user_sync_whose_record_is_expired_mid_sync_writes_nothing(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn other_user_sync_whose_record_is_expired_mid_sync_writes_nothing(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = make_project(&state).await;
         let provider = RoleProviderId::new_unchecked("ldap");
@@ -7669,9 +7669,9 @@ mod tests {
     /// The standalone sync for another user whose record a role delete expires
     /// after the sync read it, by the delete of a role the sync removes, returns
     /// `NoSyncRecord` without a retry and writes nothing.
-    #[sqlx::test]
+    #[pgdb::test]
     async fn standalone_other_user_sync_whose_record_is_expired_mid_sync_writes_nothing(
-        pool: sqlx::PgPool,
+        pool: pgdb::PgPool,
     ) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = make_project(&state).await;
@@ -7769,9 +7769,9 @@ mod tests {
     /// A standalone sync for another user that waits on the delete of a role it
     /// assigns, and whose record the delete expires, retries after the delete
     /// commits; the retry finds no record, and the sync writes nothing.
-    #[sqlx::test]
+    #[pgdb::test]
     async fn standalone_other_user_sync_retried_after_a_role_delete_writes_nothing(
-        pool: sqlx::PgPool,
+        pool: pgdb::PgPool,
     ) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = make_project(&state).await;
@@ -7848,8 +7848,8 @@ mod tests {
 
     /// A user delete that waits on a sync of the user sees what the sync committed:
     /// the sync's assignment and sync record are removed with the user.
-    #[sqlx::test]
-    async fn user_delete_waiting_on_a_sync_removes_the_sync_rows(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn user_delete_waiting_on_a_sync_removes_the_sync_rows(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = make_project(&state).await;
         let provider = RoleProviderId::new_unchecked("ldap");
@@ -7906,8 +7906,8 @@ mod tests {
     /// A sync for another user that waits on a user delete sees the committed
     /// delete, which removed the user's sync record: the sync returns
     /// `NoSyncRecord`, and the user stays deleted with no assignment and no record.
-    #[sqlx::test]
-    async fn other_user_sync_waiting_on_a_user_delete_writes_nothing(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn other_user_sync_waiting_on_a_user_delete_writes_nothing(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = make_project(&state).await;
         let provider = RoleProviderId::new_unchecked("ldap");
@@ -7963,8 +7963,8 @@ mod tests {
     }
 
     /// A sync for the caller restores a deleted user and assigns the roles.
-    #[sqlx::test]
-    async fn user_assignments_caller_sync_restores_deleted_user(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn user_assignments_caller_sync_restores_deleted_user(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = make_project(&state).await;
         let provider = RoleProviderId::new_unchecked("ldap");
@@ -8004,8 +8004,8 @@ mod tests {
 
     /// A role member sync leaves a deleted member deleted and unassigned, and
     /// reports it neither as added nor as removed.
-    #[sqlx::test]
-    async fn role_members_sync_skips_deleted_member(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn role_members_sync_skips_deleted_member(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = make_project(&state).await;
         let arc_project: ArcProjectId = Arc::new(project_id.clone());

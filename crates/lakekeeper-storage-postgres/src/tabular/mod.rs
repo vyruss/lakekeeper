@@ -25,8 +25,8 @@ use lakekeeper::{
 };
 use lakekeeper_io::Location;
 pub(crate) use load_by_location::*;
+use pgdb::FromRow;
 pub(crate) use protection::set_tabular_protected;
-use sqlx::FromRow;
 use uuid::Uuid;
 use xxhash_rust::xxh3::Xxh3Default;
 
@@ -36,7 +36,7 @@ use crate::{
     pagination::{PaginateToken, V1PaginateToken},
 };
 
-#[derive(Debug, sqlx::Type, Copy, Clone, PartialEq, Eq, strum::Display)]
+#[derive(Debug, pgdb::Type, Copy, Clone, PartialEq, Eq, strum::Display)]
 #[sqlx(type_name = "tabular_type", rename_all = "kebab-case")]
 pub(crate) enum TabularType {
     Table,
@@ -239,7 +239,7 @@ pub(crate) async fn get_tabular_infos_by_ids<'e, 'c: 'e, E>(
     catalog_state: E,
 ) -> Result<Vec<ViewOrTableInfo>, GetTabularInfoError>
 where
-    E: 'e + sqlx::Executor<'c, Database = sqlx::Postgres>,
+    E: 'e + pgdb::Executor<'c, Database = pgdb::Postgres>,
 {
     if tabulars.is_empty() {
         return Ok(Vec::new());
@@ -268,7 +268,7 @@ where
         },
     );
 
-    let rows = sqlx::query_as!(
+    let rows = pgdb::query_as!(
         TabularRowWithProperties,
         r#"
         WITH q AS (
@@ -404,7 +404,7 @@ pub(crate) async fn get_tabular_infos_by_idents<'e, 'c: 'e, E>(
     catalog_state: E,
 ) -> Result<HashMap<TableIdent, ViewOrTableInfo>, GetTabularInfoError>
 where
-    E: 'e + sqlx::Executor<'c, Database = sqlx::Postgres>,
+    E: 'e + pgdb::Executor<'c, Database = pgdb::Postgres>,
 {
     if tabulars.is_empty() {
         return Ok(HashMap::new());
@@ -412,7 +412,7 @@ where
     let (ns_names_json, t_names, t_typs) = ident_query_params(tabulars)?;
 
     // For columns with collation, the query must return the value as in input `tables`.
-    let rows = sqlx::query_as!(
+    let rows = pgdb::query_as!(
         TabularRowWithProperties,
         r#"
         WITH selected_tabulars AS (
@@ -621,7 +621,7 @@ pub(crate) async fn ensure_location_available(
     warehouse_id: Uuid,
     self_tabular_id: Uuid,
     location: &Location,
-    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    transaction: &mut pgdb::Transaction<'_, pgdb::Postgres>,
 ) -> Result<(), CreateTabularError> {
     let partial_locations = get_partial_fs_locations(location)?;
 
@@ -629,7 +629,7 @@ pub(crate) async fn ensure_location_available(
     // location waits here and then sees the committed row below instead of passing
     // the same check against the same absent row.
     let lock_keys = location_lock_keys(warehouse_id, &partial_locations);
-    sqlx::query!(
+    pgdb::query!(
         "SELECT pg_advisory_xact_lock(key) FROM unnest($1::bigint[]) AS key",
         &lock_keys
     )
@@ -646,7 +646,7 @@ pub(crate) async fn ensure_location_available(
     // every entry of `$2`. Both sides go through `fs_location_of` so neither can
     // carry one -- `$2` via `get_partial_fs_locations`.
     let fs_location = fs_location_of(location);
-    let conflict = sqlx::query!(
+    let conflict = pgdb::query!(
         // Two `EXISTS` rather than one over an `OR`, which is the same predicate:
         // the planner does not build a `BitmapOr` in a generic plan, and this
         // statement is prepared and reused, so the `OR` form degraded to a
@@ -725,7 +725,7 @@ pub(crate) async fn create_tabular(
         metadata_location,
         location,
     }: CreateTabular<'_>,
-    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    transaction: &mut pgdb::Transaction<'_, pgdb::Postgres>,
 ) -> Result<ViewOrTableInfo, CreateTabularError> {
     let fs_protocol = location.scheme();
     let fs_location = fs_location_of(location);
@@ -735,7 +735,7 @@ pub(crate) async fn create_tabular(
     // rely on transaction rollback to undo.
     ensure_location_available(warehouse_id, id, location, transaction).await?;
 
-    let tabular_id = sqlx::query_as!(
+    let tabular_id = pgdb::query_as!(
         TabularRowCore,
         r#"
         WITH inserted AS (
@@ -784,7 +784,7 @@ pub(crate) async fn create_tabular(
     .await
     .map_err(|e| {
         match e {
-            sqlx::Error::Database(db_err)
+            pgdb::Error::Database(db_err)
                 if [Some("unique_name_per_namespace_id"), Some("tabular_pkey")].contains(&db_err.constraint()) =>
             {
                 CreateTabularError::from(TabularAlreadyExists::new())
@@ -912,7 +912,7 @@ pub(crate) async fn list_tabulars<'e, 'c, E>(
     pagination_query: PaginationQuery,
 ) -> Result<PaginatedMapping<TabularId, ViewOrTableDeletionInfo>, ListTabularsError>
 where
-    E: 'e + sqlx::Executor<'c, Database = sqlx::Postgres>,
+    E: 'e + pgdb::Executor<'c, Database = pgdb::Postgres>,
 {
     let page_size = CONFIG.page_size_or_pagination_max(pagination_query.page_size);
 
@@ -928,7 +928,7 @@ where
         .transpose()?
         .unzip();
 
-    let tables = sqlx::query_as!(
+    let tables = pgdb::query_as!(
         TabularRowWithDeletion,
         r#"
         WITH selected_tabulars AS (
@@ -1171,14 +1171,14 @@ impl PostgresSearchTabularInfo {
 /// with that uuid. If a namespace with that uuid exists, the response contains tabulars inside the
 /// namespace.
 #[allow(clippy::too_many_lines)]
-pub(crate) async fn search_tabular<'e, 'c: 'e, E: sqlx::Executor<'c, Database = sqlx::Postgres>>(
+pub(crate) async fn search_tabular<'e, 'c: 'e, E: pgdb::Executor<'c, Database = pgdb::Postgres>>(
     warehouse_id: WarehouseId,
     search_term: &str,
     connection: E,
 ) -> Result<CatalogSearchTabularResponse, SearchTabularError> {
     let tabulars = match Uuid::try_parse(search_term) {
         // Search string corresponds to uuid.
-        Ok(id) => sqlx::query_as!(
+        Ok(id) => pgdb::query_as!(
             PostgresSearchTabularInfo,
             r#"
             WITH selected_tabulars AS (
@@ -1265,7 +1265,7 @@ pub(crate) async fn search_tabular<'e, 'c: 'e, E: sqlx::Executor<'c, Database = 
         .collect::<Result<Vec<_>, _>>()?,
 
         // Search string is not an uuid
-        Err(_) => sqlx::query_as!(
+        Err(_) => pgdb::query_as!(
             PostgresSearchTabularInfo,
             r#"
             WITH selected_tabulars AS (
@@ -1382,9 +1382,9 @@ impl From<FromTabularRowError> for RenameTabularError {
 ///
 /// Includes soft-deleted rows: an undropped tabular would otherwise bring the old spelling back.
 pub(crate) async fn repair_tabular_namespace_path_casing(
-    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    transaction: &mut pgdb::Transaction<'_, pgdb::Postgres>,
 ) -> std::result::Result<u64, CatalogBackendError> {
-    Ok(sqlx::query!(
+    Ok(pgdb::query!(
         r#"
         UPDATE tabular t
         SET tabular_namespace_name = n.namespace_name
@@ -1416,18 +1416,18 @@ pub(crate) async fn repair_tabular_namespace_path_casing(
 /// All callers propagate it and drop the transaction; anything that swallows this
 /// error would make the next statement fail with `25P02`.
 fn rename_tabular_error(
-    e: sqlx::Error,
+    e: pgdb::Error,
     warehouse_id: WarehouseId,
     source_id: TabularId,
     not_found_detail: &str,
 ) -> RenameTabularError {
     match e {
-        sqlx::Error::Database(db_err)
+        pgdb::Error::Database(db_err)
             if db_err.constraint() == Some("unique_name_per_namespace_id") =>
         {
             TabularAlreadyExists::new().into()
         }
-        sqlx::Error::RowNotFound => TabularNotFound::new(warehouse_id, source_id)
+        pgdb::Error::RowNotFound => TabularNotFound::new(warehouse_id, source_id)
             .append_detail(not_found_detail)
             .into(),
         _ => e.into_catalog_backend_error().into(),
@@ -1448,7 +1448,7 @@ pub(crate) async fn rename_tabular(
     destination_namespace_id: NamespaceId,
     source: &TableIdent,
     destination: &TableIdent,
-    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    transaction: &mut pgdb::Transaction<'_, pgdb::Postgres>,
 ) -> Result<ViewOrTableInfo, RenameTabularError> {
     let TableIdent {
         name: source_name, ..
@@ -1459,7 +1459,7 @@ pub(crate) async fn rename_tabular(
     } = destination;
 
     let row = if source_namespace_id == destination_namespace_id {
-        sqlx::query_as!(
+        pgdb::query_as!(
             TabularRowWithProperties,
             r#"
             WITH locked_tabular AS (
@@ -1579,7 +1579,7 @@ pub(crate) async fn rename_tabular(
             )
         })?
     } else {
-        sqlx::query_as!(
+        pgdb::query_as!(
             TabularRowWithProperties,
             r#"
             WITH locked_tabular AS (
@@ -1712,7 +1712,7 @@ pub(crate) async fn rename_tabular(
     Ok(tabular_info)
 }
 
-#[derive(Debug, Copy, Clone, sqlx::Type, PartialEq, Eq)]
+#[derive(Debug, Copy, Clone, pgdb::Type, PartialEq, Eq)]
 #[sqlx(type_name = "deletion_kind", rename_all = "kebab-case")]
 pub enum DeletionKind {
     Default,
@@ -1750,7 +1750,7 @@ impl From<FromTabularRowError> for ClearTabularDeletedAtError {
 pub(crate) async fn clear_tabular_deleted_at(
     tabular_ids: &[TabularId],
     warehouse_id: WarehouseId,
-    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    transaction: &mut pgdb::Transaction<'_, pgdb::Postgres>,
 ) -> Result<Vec<ViewOrTableDeletionInfo>, ClearTabularDeletedAtError> {
     let undropped = clear_deleted_at(tabular_ids, None, warehouse_id, transaction).await?;
     let found_ids = undropped
@@ -1767,7 +1767,7 @@ pub(crate) async fn clear_tabular_deleted_at_for_tasks(
     tabular_ids: &[TabularId],
     task_ids: &[TaskId],
     warehouse_id: WarehouseId,
-    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    transaction: &mut pgdb::Transaction<'_, pgdb::Postgres>,
 ) -> Result<Vec<ViewOrTableDeletionInfo>, ClearTabularDeletedAtError> {
     clear_deleted_at(tabular_ids, Some(task_ids), warehouse_id, transaction).await
 }
@@ -1779,11 +1779,11 @@ async fn clear_deleted_at(
     tabular_ids: &[TabularId],
     task_ids: Option<&[TaskId]>,
     warehouse_id: WarehouseId,
-    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    transaction: &mut pgdb::Transaction<'_, pgdb::Postgres>,
 ) -> Result<Vec<ViewOrTableDeletionInfo>, ClearTabularDeletedAtError> {
     let tabular_ids_uuid: Vec<Uuid> = tabular_ids.iter().map(|id| **id).collect();
     let task_ids_uuid: Option<Vec<Uuid>> = task_ids.map(|ids| ids.iter().map(|id| **id).collect());
-    let undrop_tabular_informations = sqlx::query_as!(
+    let undrop_tabular_informations = pgdb::query_as!(
         TabularRowWithDeletion,
         r#"WITH locked_tabulars AS (
             SELECT t.tabular_id, t.name, t.namespace_id, n.namespace_name, t.typ
@@ -1889,7 +1889,7 @@ async fn clear_deleted_at(
     .map_err(|e| {
         tracing::warn!("Error marking tabular as undeleted: {e}");
         match &e {
-            sqlx::Error::Database(db_err)
+            pgdb::Error::Database(db_err)
                 if db_err.constraint() == Some("unique_name_per_namespace_id") =>
             {
                 ClearTabularDeletedAtError::from(TabularAlreadyExists::new())
@@ -1913,10 +1913,10 @@ async fn clear_deleted_at(
 async fn ensure_no_running_expiration(
     undropped: &[ViewOrTableDeletionInfo],
     warehouse_id: WarehouseId,
-    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    transaction: &mut pgdb::Transaction<'_, pgdb::Postgres>,
 ) -> Result<(), ClearTabularDeletedAtError> {
     let undropped_ids: Vec<Uuid> = undropped.iter().map(|t| *t.tabular_id()).collect();
-    let running_expiration = sqlx::query_scalar!(
+    let running_expiration = pgdb::query_scalar!(
         r#"SELECT entity_id AS "entity_id!" FROM task
         WHERE warehouse_id = $1
             AND entity_id = ANY($2::uuid[])
@@ -1953,9 +1953,9 @@ pub(crate) async fn mark_tabular_as_deleted(
     tabular_id: TabularId,
     force: bool,
     delete_date: Option<chrono::DateTime<Utc>>,
-    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    transaction: &mut pgdb::Transaction<'_, pgdb::Postgres>,
 ) -> Result<ViewOrTableInfo, MarkTabularAsDeletedError> {
-    let r = sqlx::query_as!(
+    let r = pgdb::query_as!(
         TabularRowWithProperties,
         r#"
         WITH locked_tabular AS (
@@ -2056,7 +2056,7 @@ pub(crate) async fn mark_tabular_as_deleted(
     .fetch_one(&mut **transaction)
     .await
     .map_err(|e| {
-        if let sqlx::Error::RowNotFound = e {
+        if let pgdb::Error::RowNotFound = e {
             MarkTabularAsDeletedError::from(TabularNotFound::new(warehouse_id, tabular_id))
         } else {
             e.into_catalog_backend_error().into()
@@ -2075,9 +2075,9 @@ pub(crate) async fn drop_tabular(
     tabular_id: TabularId,
     force: bool,
     required_metadata_location: Option<&Location>,
-    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    transaction: &mut pgdb::Transaction<'_, pgdb::Postgres>,
 ) -> Result<Location, DropTabularError> {
-    let location = sqlx::query!(
+    let location = pgdb::query!(
         r#"WITH locked_tabular AS (
             SELECT tabular_id, protected, metadata_location, fs_location, fs_protocol
             FROM tabular
@@ -2113,7 +2113,7 @@ pub(crate) async fn drop_tabular(
     .fetch_one(&mut **transaction)
     .await
     .map_err(|e| {
-        if let sqlx::Error::RowNotFound = e {
+        if let pgdb::Error::RowNotFound = e {
             DropTabularError::from(TabularNotFound::new(warehouse_id, tabular_id))
         } else {
             e.into_catalog_backend_error().into()
@@ -2200,7 +2200,7 @@ mod tests {
 
     /// Creates a tabular at `location`, returning its id.
     async fn plant_tabular(
-        pool: &sqlx::PgPool,
+        pool: &pgdb::PgPool,
         warehouse_id: Uuid,
         namespace_id: Uuid,
         location: &str,
@@ -2248,8 +2248,8 @@ mod tests {
     /// expresses neither pair; only the prefix keys make them collide. The second
     /// pair sits directly under the bucket, as shallow as a tabular can be, and is
     /// the pair a key set that dropped one segment too many would miss.
-    #[sqlx::test]
-    async fn a_create_locks_out_a_colliding_one(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn a_create_locks_out_a_colliding_one(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
         let ident = iceberg_ext::NamespaceIdent::from_vec(vec!["ns".to_string()]).unwrap();
@@ -2290,7 +2290,7 @@ mod tests {
             let mut acquired = 0;
             let mut contender = pool.begin().await.unwrap();
             for key in &child_keys {
-                let free: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock($1)")
+                let free: bool = pgdb::query_scalar("SELECT pg_try_advisory_xact_lock($1)")
                     .bind(key)
                     .fetch_one(&mut *contender)
                     .await
@@ -2320,8 +2320,8 @@ mod tests {
     /// what this asserts is no longer possible. The range half is unaffected: it
     /// still catches an exact duplicate at `bkt/dir`, since `bkt/dir/` falls inside
     /// `["bkt/dir/", "bkt/dir0")`.
-    #[sqlx::test]
-    async fn a_trailing_slash_does_not_hide_a_location(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn a_trailing_slash_does_not_hide_a_location(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
         let ident = iceberg_ext::NamespaceIdent::from_vec(vec!["ns".to_string()]).unwrap();
@@ -2332,7 +2332,7 @@ mod tests {
         let id = plant_tabular(&pool, *warehouse_id, namespace_id, "s3://bkt/dir/").await;
 
         let stored: String =
-            sqlx::query_scalar("SELECT fs_location FROM tabular WHERE tabular_id = $1")
+            pgdb::query_scalar("SELECT fs_location FROM tabular WHERE tabular_id = $1")
                 .bind(id)
                 .fetch_one(&pool)
                 .await
@@ -2353,7 +2353,7 @@ mod tests {
         // The constraint is what keeps the column that way, whatever a future writer
         // forgets to trim.
         let mut transaction = pool.begin().await.unwrap();
-        let err = sqlx::query("UPDATE tabular SET fs_location = 'bkt/dir/' WHERE tabular_id = $1")
+        let err = pgdb::query("UPDATE tabular SET fs_location = 'bkt/dir/' WHERE tabular_id = $1")
             .bind(id)
             .execute(&mut *transaction)
             .await
@@ -2376,9 +2376,9 @@ mod tests {
     /// tabulars write into one prefix. The rest guard the other direction, where a
     /// location is refused that merely resembles an occupied one -- which is what a
     /// pattern match did, reading `\`, `%` and `_` as metacharacters.
-    #[sqlx::test]
+    #[pgdb::test]
     async fn ensure_location_available_finds_collisions_reading_locations_literally(
-        pool: sqlx::PgPool,
+        pool: pgdb::PgPool,
     ) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
@@ -2528,8 +2528,8 @@ mod tests {
     /// `ensure_location_available` refuses a location while a purge task of the warehouse
     /// will delete it, a folder inside it, or a parent folder. The tasks are queued as a drop
     /// queues them, so this test also fails if the queue name or the payload key changes.
-    #[sqlx::test]
-    async fn ensure_location_available_waits_for_pending_purges(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn ensure_location_available_waits_for_pending_purges(pool: pgdb::PgPool) {
         use lakekeeper::service::{
             ArcProjectId, ProjectId,
             tasks::{
@@ -2539,7 +2539,7 @@ mod tests {
         };
 
         async fn queue_purge(
-            pool: &sqlx::PgPool,
+            pool: &pgdb::PgPool,
             project_id: &ArcProjectId,
             warehouse_id: WarehouseId,
             location: &str,
@@ -2701,7 +2701,7 @@ mod tests {
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
-    pub(super) async fn setup_test_tabular(pool: &sqlx::PgPool, protected: bool) -> TableInfo {
+    pub(super) async fn setup_test_tabular(pool: &pgdb::PgPool, protected: bool) -> TableInfo {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
         let namespace =
@@ -2750,8 +2750,8 @@ mod tests {
         tabular_info.into_table_info().unwrap()
     }
 
-    #[sqlx::test]
-    async fn test_drop_tabular_table_not_found_returns_404(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_drop_tabular_table_not_found_returns_404(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
 
@@ -2772,9 +2772,9 @@ mod tests {
         assert!(matches!(error, DropTabularError::TabularNotFound(_)));
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn test_drop_tabular_protected_table_without_force_returns_protected_error(
-        pool: sqlx::PgPool,
+        pool: pgdb::PgPool,
     ) {
         let table_info = setup_test_tabular(&pool, true).await;
 
@@ -2797,8 +2797,8 @@ mod tests {
         ));
     }
 
-    #[sqlx::test]
-    async fn test_drop_tabular_protected_table_with_force_succeeds(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_drop_tabular_protected_table_with_force_succeeds(pool: pgdb::PgPool) {
         let table_info = setup_test_tabular(&pool, true).await;
 
         let mut transaction = pool.begin().await.unwrap();
@@ -2817,8 +2817,8 @@ mod tests {
         assert!(location.as_str().starts_with("s3://test-bucket/"));
     }
 
-    #[sqlx::test]
-    async fn test_drop_tabular_concurrent_update_error_wrong_metadata_location(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_drop_tabular_concurrent_update_error_wrong_metadata_location(pool: pgdb::PgPool) {
         let table_info = setup_test_tabular(&pool, false).await;
 
         let wrong_metadata_location =
@@ -2840,8 +2840,8 @@ mod tests {
         assert!(matches!(error, DropTabularError::ConcurrentUpdateError(_)));
     }
 
-    #[sqlx::test]
-    async fn test_drop_tabular_with_correct_metadata_location_succeeds(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_drop_tabular_with_correct_metadata_location_succeeds(pool: pgdb::PgPool) {
         let table_info = setup_test_tabular(&pool, false).await;
 
         let mut transaction = pool.begin().await.unwrap();
@@ -2860,8 +2860,8 @@ mod tests {
         assert!(location.as_str().starts_with("s3://test-bucket/"));
     }
 
-    #[sqlx::test]
-    async fn test_drop_tabular_without_metadata_location_check_succeeds(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_drop_tabular_without_metadata_location_check_succeeds(pool: pgdb::PgPool) {
         let table_info = setup_test_tabular(&pool, false).await;
 
         let mut transaction = pool.begin().await.unwrap();
@@ -2880,8 +2880,8 @@ mod tests {
         assert!(location.as_str().starts_with("s3://test-bucket/"));
     }
 
-    #[sqlx::test]
-    async fn test_drop_tabular_view_not_found_returns_404(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_drop_tabular_view_not_found_returns_404(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
 
@@ -2903,8 +2903,8 @@ mod tests {
     }
 
     /// Expiry drops soft-deleted tabulars of inactive warehouses too.
-    #[sqlx::test]
-    async fn test_drop_tabular_inactive_warehouse_succeeds(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_drop_tabular_inactive_warehouse_succeeds(pool: pgdb::PgPool) {
         let table_info = setup_test_tabular(&pool, false).await;
 
         // Deactivate the warehouse
@@ -2932,8 +2932,8 @@ mod tests {
         assert_eq!(result.unwrap(), table_info.location);
     }
 
-    #[sqlx::test]
-    async fn test_search_tabular_no_results(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_search_tabular_no_results(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
 
@@ -2948,8 +2948,8 @@ mod tests {
         assert!(res.search_results.is_empty());
     }
 
-    #[sqlx::test]
-    async fn test_search_tabular(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_search_tabular(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
         let namespace1 = iceberg_ext::NamespaceIdent::from_vec(vec!["hr_ns".to_string()]).unwrap();
@@ -3014,8 +3014,8 @@ mod tests {
         assert_eq!(res.tabular.tabular_ident().name, "test_region_42");
     }
 
-    #[sqlx::test]
-    async fn test_search_tabular_by_uuid(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_search_tabular_by_uuid(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
         let namespace = iceberg_ext::NamespaceIdent::from_vec(vec!["hr_ns".to_string()]).unwrap();
@@ -3092,8 +3092,8 @@ mod tests {
     /// joined rows, not tabulars. This test would catch that: one tabular
     /// carries two tasks in unrelated queues, and a page of two must still
     /// return both tabulars.
-    #[sqlx::test]
-    async fn test_list_tabulars_unaffected_by_tasks_in_unrelated_queues(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_list_tabulars_unaffected_by_tasks_in_unrelated_queues(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
         let namespace =
@@ -3131,7 +3131,7 @@ mod tests {
         // not join. If the ON clause ever stops filtering on queue_name, this
         // tabular joins twice and consumes both slots of the page below.
         for queue_name in ["tabular_purge", "statistics"] {
-            sqlx::query(
+            pgdb::query(
                 r#"
                 INSERT INTO task (task_id, warehouse_id, queue_name, status, scheduled_for,
                                   task_data, entity_id, entity_type, entity_name, project_id)
@@ -3179,8 +3179,8 @@ mod tests {
     /// A copy that differs from its namespace row only in case satisfies the foreign key, so the
     /// repair has to find it byte-wise. Soft-deleted rows count: undropping one would otherwise
     /// restore the old spelling.
-    #[sqlx::test]
-    async fn test_repair_tabular_namespace_path_casing(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_repair_tabular_namespace_path_casing(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
         let ident = iceberg_ext::NamespaceIdent::from_vec(vec!["Repair_NS".to_string()]).unwrap();
@@ -3191,14 +3191,14 @@ mod tests {
         let live = plant_tabular(&pool, *warehouse_id, namespace_id, "s3://bucket/live").await;
         let deleted =
             plant_tabular(&pool, *warehouse_id, namespace_id, "s3://bucket/deleted").await;
-        sqlx::query("UPDATE tabular SET deleted_at = now() WHERE tabular_id = $1")
+        pgdb::query("UPDATE tabular SET deleted_at = now() WHERE tabular_id = $1")
             .bind(deleted)
             .execute(&pool)
             .await
             .unwrap();
 
         let diverge = |id: Uuid| {
-            sqlx::query(
+            pgdb::query(
                 "UPDATE tabular SET tabular_namespace_name = ARRAY['repair_ns'] \
                  WHERE tabular_id = $1",
             )
@@ -3216,7 +3216,7 @@ mod tests {
         assert_eq!(repaired, 2);
 
         for id in [live, deleted] {
-            let stored: Vec<String> = sqlx::query_scalar(
+            let stored: Vec<String> = pgdb::query_scalar(
                 "SELECT tabular_namespace_name FROM tabular WHERE tabular_id = $1",
             )
             .bind(id)

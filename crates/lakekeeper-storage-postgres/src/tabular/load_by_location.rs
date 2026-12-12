@@ -10,7 +10,7 @@ use lakekeeper::{
     },
 };
 use lakekeeper_io::Location;
-use sqlx::types::Json;
+use pgdb::types::Json;
 
 use crate::{
     CatalogState,
@@ -35,7 +35,7 @@ pub(crate) async fn get_tabular_infos_by_s3_location(
 
     // Location might also be a subpath of the table location.
     // We need to make sure that the location starts with the table location.
-    let row = sqlx::query!(
+    let row = pgdb::query!(
         r#"
         WITH selected_tabulars AS (
             SELECT
@@ -108,7 +108,7 @@ pub(crate) async fn get_tabular_infos_by_s3_location(
 
     let row = match row {
         Ok(row) => row,
-        Err(sqlx::Error::RowNotFound) => {
+        Err(pgdb::Error::RowNotFound) => {
             tracing::debug!("Tabular at location {} not found", location);
             return Ok(None);
         }

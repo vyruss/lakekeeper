@@ -40,7 +40,7 @@ use lakekeeper::{
         warehouse_cache::WarehouseCacheEventListener,
     },
 };
-use sqlx::PgPool;
+use pgdb::PgPool;
 use uuid::Uuid;
 
 use crate::{CatalogState, PostgresBackend, SecretsState, migrations::migrate_core_only};
@@ -252,7 +252,7 @@ pub async fn setup_with_registry<T: Authorizer>(
 /// assignments or the whole domain; a role membership change must name the role ancestor
 /// sets. A transaction that sets `lakekeeper_test.unrecorded_write` to `on` is exempt.
 pub async fn require_cache_changes(pool: &PgPool) {
-    sqlx::raw_sql(
+    pgdb::raw_sql(
         r"
         CREATE OR REPLACE FUNCTION test_require_cache_change() RETURNS trigger
         LANGUAGE plpgsql AS $$
@@ -310,7 +310,7 @@ pub async fn require_cache_changes(pool: &PgPool) {
 
 /// The id of the newest change-log row, or 0 if the log is empty.
 pub async fn change_log_head(pool: &PgPool) -> i64 {
-    sqlx::query_scalar("SELECT coalesce(max(id), 0) FROM cache_change_log")
+    pgdb::query_scalar("SELECT coalesce(max(id), 0) FROM cache_change_log")
         .fetch_one(pool)
         .await
         .unwrap()
@@ -319,7 +319,7 @@ pub async fn change_log_head(pool: &PgPool) -> i64 {
 /// The change-log rows added after row `head`, as `(domain, sorted keys)`.
 pub async fn changes_since(pool: &PgPool, head: i64) -> Vec<(String, Vec<String>)> {
     let rows: Vec<(String, Vec<String>)> =
-        sqlx::query_as("SELECT domain, keys FROM cache_change_log WHERE id > $1 ORDER BY id")
+        pgdb::query_as("SELECT domain, keys FROM cache_change_log WHERE id > $1 ORDER BY id")
             .bind(head)
             .fetch_all(pool)
             .await

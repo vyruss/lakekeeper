@@ -41,7 +41,7 @@ use crate::CatalogState;
 #[must_use = "lock is released when guard is dropped"]
 #[derive(Debug)]
 pub struct PostgresAdvisoryLock {
-    _conn: sqlx::pool::PoolConnection<sqlx::Postgres>,
+    _conn: pgdb::pool::PoolConnection<pgdb::Postgres>,
 }
 
 impl MaintenanceLockGuard for PostgresAdvisoryLock {}
@@ -61,7 +61,7 @@ impl PostgresAdvisoryLock {
             .acquire()
             .await
             .map_err(|e| anyhow::anyhow!("advisory lock: failed to acquire pool conn: {e}"))?;
-        let acquired: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock($1)")
+        let acquired: bool = pgdb::query_scalar("SELECT pg_try_advisory_lock($1)")
             .bind(key)
             .fetch_one(&mut *conn)
             .await
@@ -81,13 +81,13 @@ impl PostgresAdvisoryLock {
 
 #[cfg(test)]
 mod tests {
-    use sqlx::PgPool;
+    use pgdb::PgPool;
 
     use super::*;
 
     const TEST_KEY: i64 = 0x5f8e_2d63_a4b1_dead;
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn try_acquire_succeeds_when_free(pool: PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool);
         let lock = PostgresAdvisoryLock::try_acquire(&state, TEST_KEY)
@@ -96,13 +96,13 @@ mod tests {
         assert!(lock.is_some(), "lock must be acquired when key is free");
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn try_acquire_returns_none_when_held(pool: PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool);
 
         // Hold the lock manually on a separate session.
         let mut holder = state.write_pool().acquire().await.unwrap();
-        let acquired: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock($1)")
+        let acquired: bool = pgdb::query_scalar("SELECT pg_try_advisory_lock($1)")
             .bind(TEST_KEY)
             .fetch_one(&mut *holder)
             .await
@@ -121,7 +121,7 @@ mod tests {
         drop(holder);
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn lock_released_on_drop(pool: PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool);
 

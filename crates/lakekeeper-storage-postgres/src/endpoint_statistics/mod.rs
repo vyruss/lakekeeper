@@ -19,13 +19,13 @@ mod test {
         },
         service::authz::AllowAllAuthorizer,
     };
-    use sqlx::migrate::Migrate as _;
+    use pgdb::migrate::Migrate as _;
     use strum::IntoEnumIterator;
 
     use crate::endpoint_statistics::sink::PostgresStatisticsSink;
 
-    #[sqlx::test]
-    async fn test_can_insert_all_variants(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_can_insert_all_variants(pool: pgdb::PgPool) {
         let conn = pool.begin().await.unwrap();
         let (_api, warehouse) = crate::tests::setup(
             pool.clone(),
@@ -66,8 +66,8 @@ mod test {
 
     /// The `api_endpoints` type is frozen and holds every name stored before names were
     /// stored as text. Each of them must still resolve.
-    #[sqlx::test]
-    async fn test_every_legacy_name_resolves(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_every_legacy_name_resolves(pool: pgdb::PgPool) {
         let (_api, _warehouse) = crate::tests::setup(
             pool.clone(),
             crate::tests::memory_io_profile(),
@@ -80,7 +80,7 @@ mod test {
         )
         .await;
 
-        let names = sqlx::query_scalar!(
+        let names = pgdb::query_scalar!(
             r#"SELECT unnest(enum_range(NULL::api_endpoints))::text as "name!""#
         )
         .fetch_all(&pool)
@@ -97,20 +97,20 @@ mod test {
     }
 
     /// Storing names as text keeps the recorded rows, older periods and the current one.
-    #[sqlx::test(migrations = false)]
-    async fn test_names_as_text_migration_keeps_rows(pool: sqlx::PgPool) {
+    #[pgdb::test(migrations = false)]
+    async fn test_names_as_text_migration_keeps_rows(pool: pgdb::PgPool) {
         const NAMES_AS_TEXT: i64 = 20_261_015_120_000;
         let mut conn = pool.acquire().await.unwrap();
         conn.ensure_migrations_table("_sqlx_migrations")
             .await
             .unwrap();
-        for migration in sqlx::migrate!()
+        for migration in pgdb::migrate!()
             .iter()
             .filter(|m| m.version < NAMES_AS_TEXT)
         {
             conn.apply("_sqlx_migrations", migration).await.unwrap();
         }
-        sqlx::raw_sql(
+        pgdb::raw_sql(
             "INSERT INTO project (project_id, project_name) VALUES ('p', 'p');
              INSERT INTO endpoint_statistics (project_id, matched_path, status_code, count, timestamp)
              VALUES ('p', 'catalog-v1-create-table', 200, 3, get_stats_date_default() - interval '1 day'),
@@ -123,7 +123,7 @@ mod test {
 
         crate::migrations::migrate_core_only(&pool).await.unwrap();
 
-        let rows: Vec<(String, i64)> = sqlx::query_as(
+        let rows: Vec<(String, i64)> = pgdb::query_as(
             "SELECT matched_path, count FROM endpoint_statistics ORDER BY timestamp",
         )
         .fetch_all(&pool)
@@ -134,8 +134,8 @@ mod test {
     }
 
     /// The listing leaves out names this server does not know.
-    #[sqlx::test]
-    async fn test_listing_skips_unknown_names(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_listing_skips_unknown_names(pool: pgdb::PgPool) {
         let (_api, _warehouse) = crate::tests::setup(
             pool.clone(),
             crate::tests::memory_io_profile(),
@@ -149,7 +149,7 @@ mod test {
         .await;
         let project = DEFAULT_PROJECT_ID.clone().unwrap();
 
-        sqlx::query(
+        pgdb::query(
             "INSERT INTO endpoint_statistics (project_id, matched_path, status_code, count)
              VALUES ($1, 'catalog-v1-create-table', 200, 4), ($1, 'ext-removed-endpoint', 200, 1)",
         )
@@ -184,8 +184,8 @@ mod test {
         assert_eq!(stats[0].count, 4);
     }
 
-    #[sqlx::test]
-    async fn test_listing_filters_by_warehouse(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_listing_filters_by_warehouse(pool: pgdb::PgPool) {
         let (_api, warehouse) = crate::tests::setup(
             pool.clone(),
             crate::tests::memory_io_profile(),
@@ -200,7 +200,7 @@ mod test {
         let project = DEFAULT_PROJECT_ID.clone().unwrap();
         let warehouse_id = *warehouse.warehouse_id;
 
-        sqlx::query(
+        pgdb::query(
             "INSERT INTO endpoint_statistics (project_id, warehouse_id, matched_path, status_code, count)
              VALUES ($1, $2, 'catalog-v1-create-table', 200, 2),
                     ($1, NULL, 'management-v1-server-info', 200, 5)",

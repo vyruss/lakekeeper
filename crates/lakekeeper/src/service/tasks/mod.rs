@@ -1845,7 +1845,7 @@ pub fn is_task_attempt_closed(e: &IcebergErrorResponse) -> bool {
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, EnumIter, Hash, Eq)]
-#[cfg_attr(feature = "sqlx-postgres", derive(sqlx::Type))]
+#[cfg_attr(feature = "sqlx-postgres", derive(pgdb::Type))]
 #[cfg_attr(
     feature = "sqlx-postgres",
     sqlx(type_name = "task_intermediate_status", rename_all = "kebab-case")
@@ -1857,7 +1857,7 @@ pub enum TaskIntermediateStatus {
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Hash, Eq)]
-#[cfg_attr(feature = "sqlx-postgres", derive(sqlx::Type))]
+#[cfg_attr(feature = "sqlx-postgres", derive(pgdb::Type))]
 #[cfg_attr(
     feature = "sqlx-postgres",
     sqlx(type_name = "task_final_status", rename_all = "kebab-case")

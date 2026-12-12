@@ -42,11 +42,11 @@ use lakekeeper::{
         health::{Health, HealthExt, HealthStatus},
     },
 };
-pub use secrets::SecretsState;
-use sqlx::{
+use pgdb::{
     ConnectOptions, PgPool,
     postgres::{PgConnectOptions, PgPoolOptions},
 };
+pub use secrets::SecretsState;
 pub use tabular::DeletionKind;
 #[cfg(test)]
 pub(crate) use test_utils as tests;
@@ -82,10 +82,10 @@ pub struct PostgresBackend {}
 
 #[derive(Debug)]
 pub struct PostgresTransaction {
-    transaction: sqlx::Transaction<'static, sqlx::Postgres>,
+    transaction: pgdb::Transaction<'static, pgdb::Postgres>,
 }
 
-type PostgresTransactionType<'a> = &'a mut sqlx::Transaction<'static, sqlx::Postgres>;
+type PostgresTransactionType<'a> = &'a mut pgdb::Transaction<'static, pgdb::Postgres>;
 
 #[async_trait::async_trait]
 impl Transaction<CatalogState> for PostgresTransaction {
@@ -184,7 +184,7 @@ impl ReadWrite {
     }
 
     async fn health(pool: PgPool) -> HealthStatus {
-        match sqlx::query("SELECT 1").fetch_one(&pool).await {
+        match pgdb::query("SELECT 1").fetch_one(&pool).await {
             Ok(_) => HealthStatus::Healthy,
             Err(e) => {
                 tracing::warn!(?e, ?pool, "Pool is unhealthy");
@@ -294,7 +294,7 @@ pub fn with_search_path(pool_opts: PgPoolOptions, schema: Option<&PgSchema>) -> 
     pool_opts.after_connect(move |conn, _meta| {
         let search_path = search_path.clone();
         Box::pin(async move {
-            sqlx::query("SELECT set_config('search_path', $1, false)")
+            pgdb::query("SELECT set_config('search_path', $1, false)")
                 .bind(search_path)
                 .execute(&mut *conn)
                 .await?;
@@ -306,7 +306,7 @@ pub fn with_search_path(pool_opts: PgPoolOptions, schema: Option<&PgSchema>) -> 
 impl DynAppConfig {
     pub fn to_pool_opts(&self) -> PgPoolOptions {
         with_search_path(
-            sqlx::pool::PoolOptions::default()
+            pgdb::pool::PoolOptions::default()
                 .test_before_acquire(self.pg_test_before_acquire)
                 .acquire_timeout(core::time::Duration::from_secs(self.pg_acquire_timeout))
                 .max_lifetime(
@@ -387,7 +387,7 @@ fn build_connect_ops(typ: ConnectionType) -> anyhow::Result<PgConnectOptions> {
 
 #[cfg(test)]
 mod search_path_tests {
-    use sqlx::{AssertSqlSafe, PgPool, postgres::PgPoolOptions};
+    use pgdb::{AssertSqlSafe, PgPool, postgres::PgPoolOptions};
     use uuid::Uuid;
 
     use super::{config::PgSchema, with_search_path};
@@ -402,13 +402,13 @@ mod search_path_tests {
             .unwrap()
     }
 
-    #[sqlx::test(migrations = false)]
+    #[pgdb::test(migrations = false)]
     async fn test_search_path_hook_sets_current_schema(admin_pool: PgPool) {
         // Mixed case on purpose: the hook quotes the name, so Postgres has to
         // keep it verbatim. Were the quoting dropped, the name would be read as
         // lower case and every assertion below would fail.
         let name = format!("LkHook_{}", Uuid::new_v4().simple());
-        sqlx::query(AssertSqlSafe(format!(r#"CREATE SCHEMA "{name}""#)))
+        pgdb::query(AssertSqlSafe(format!(r#"CREATE SCHEMA "{name}""#)))
             .execute(&admin_pool)
             .await
             .unwrap();
@@ -421,7 +421,7 @@ mod search_path_tests {
         let mut first = pool.acquire().await.unwrap();
         let mut second = pool.acquire().await.unwrap();
         for conn in [&mut first, &mut second] {
-            let current: String = sqlx::query_scalar("SELECT current_schema()::text")
+            let current: String = pgdb::query_scalar("SELECT current_schema()::text")
                 .fetch_one(&mut **conn)
                 .await
                 .unwrap();
@@ -429,7 +429,7 @@ mod search_path_tests {
         }
 
         // `public` stays on the path so unqualified extension objects resolve.
-        let path: Vec<String> = sqlx::query_scalar("SELECT current_schemas(false)")
+        let path: Vec<String> = pgdb::query_scalar("SELECT current_schemas(false)")
             .fetch_one(&mut *first)
             .await
             .unwrap();
@@ -440,11 +440,11 @@ mod search_path_tests {
         pool.close().await;
     }
 
-    #[sqlx::test(migrations = false)]
+    #[pgdb::test(migrations = false)]
     async fn test_no_hook_when_schema_unset(admin_pool: PgPool) {
         let pool = pool_with(&admin_pool, None).await;
 
-        let current: String = sqlx::query_scalar("SELECT current_schema()::text")
+        let current: String = pgdb::query_scalar("SELECT current_schema()::text")
             .fetch_one(&pool)
             .await
             .unwrap();
@@ -457,16 +457,16 @@ mod search_path_tests {
 #[cfg(test)]
 mod transaction_tests {
     use futures::FutureExt;
-    use sqlx::AssertSqlSafe;
+    use pgdb::AssertSqlSafe;
 
     use super::*;
 
-    #[sqlx::test]
-    async fn read_transactions_refuse_writes(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn read_transactions_refuse_writes(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool);
         let mut transaction = PostgresTransaction::begin_read(state).await.unwrap();
 
-        let error = sqlx::query("CREATE TEMP TABLE read_only_probe (id int)")
+        let error = pgdb::query("CREATE TEMP TABLE read_only_probe (id int)")
             .execute(&mut **transaction.transaction())
             .await
             .unwrap_err();
@@ -479,7 +479,7 @@ mod transaction_tests {
     }
 
     async fn probe_rows(pool: &PgPool) -> i64 {
-        sqlx::query_scalar("SELECT count(*) FROM commit_probe")
+        pgdb::query_scalar("SELECT count(*) FROM commit_probe")
             .fetch_one(pool)
             .await
             .unwrap()
@@ -490,16 +490,16 @@ mod transaction_tests {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let mut transaction = PostgresTransaction::begin_write(state).await.unwrap();
         let pid =
-            sqlx::query_scalar("INSERT INTO commit_probe VALUES (1) RETURNING pg_backend_pid()")
+            pgdb::query_scalar("INSERT INTO commit_probe VALUES (1) RETURNING pg_backend_pid()")
                 .fetch_one(&mut **transaction.transaction())
                 .await
                 .unwrap();
         (transaction, pid)
     }
 
-    #[sqlx::test(migrations = false)]
+    #[pgdb::test(migrations = false)]
     async fn commit_failing_in_deferred_trigger_is_classified_by_sqlstate(pool: PgPool) {
-        sqlx::raw_sql(
+        pgdb::raw_sql(
             "CREATE TABLE commit_probe (id int);
             CREATE TABLE probe_errcode (code text);
             CREATE FUNCTION reject_probe() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -522,7 +522,7 @@ mod transaction_tests {
             ("58030", COMMIT_STATE_UNKNOWN_ERROR_TYPE),
             ("XX000", COMMIT_STATE_UNKNOWN_ERROR_TYPE),
         ] {
-            sqlx::raw_sql(AssertSqlSafe(format!(
+            pgdb::raw_sql(AssertSqlSafe(format!(
                 "TRUNCATE probe_errcode; INSERT INTO probe_errcode VALUES ('{code}')"
             )))
             .execute(&pool)
@@ -537,14 +537,14 @@ mod transaction_tests {
         }
     }
 
-    #[sqlx::test(migrations = false)]
+    #[pgdb::test(migrations = false)]
     async fn commit_on_terminated_session_is_unknown(pool: PgPool) {
-        sqlx::raw_sql("CREATE TABLE commit_probe (id int)")
+        pgdb::raw_sql("CREATE TABLE commit_probe (id int)")
             .execute(&pool)
             .await
             .unwrap();
         let (transaction, pid) = insert_probe(&pool).await;
-        let terminated: bool = sqlx::query_scalar("SELECT pg_terminate_backend($1, 5000)")
+        let terminated: bool = pgdb::query_scalar("SELECT pg_terminate_backend($1, 5000)")
             .bind(pid)
             .fetch_one(&pool)
             .await
@@ -558,14 +558,14 @@ mod transaction_tests {
         assert_eq!(probe_rows(&pool).await, 0);
     }
 
-    #[sqlx::test(migrations = false)]
+    #[pgdb::test(migrations = false)]
     async fn commit_after_idle_in_transaction_timeout_is_rolled_back(pool: PgPool) {
-        sqlx::raw_sql("CREATE TABLE commit_probe (id int)")
+        pgdb::raw_sql("CREATE TABLE commit_probe (id int)")
             .execute(&pool)
             .await
             .unwrap();
         let (mut transaction, _) = insert_probe(&pool).await;
-        sqlx::raw_sql("SET idle_in_transaction_session_timeout = 200")
+        pgdb::raw_sql("SET idle_in_transaction_session_timeout = 200")
             .execute(&mut **transaction.transaction())
             .await
             .unwrap();
@@ -580,7 +580,7 @@ mod transaction_tests {
 
     /// A request dropped while its `BEGIN` is in flight must not leave the pooled connection
     /// inside a transaction: the next user's statements would silently run in it.
-    #[sqlx::test(migrations = false)]
+    #[pgdb::test(migrations = false)]
     async fn cancelled_begin_leaves_no_open_transaction(admin_pool: PgPool) {
         const APPLICATION_NAME: &str = "cancelled-begin-probe";
         let connect_opts = (*admin_pool.connect_options())
@@ -617,7 +617,7 @@ mod transaction_tests {
             drop(begin.now_or_never());
             connection_idle().await;
 
-            let states: Vec<String> = sqlx::query_scalar(
+            let states: Vec<String> = pgdb::query_scalar(
                 "SELECT state FROM pg_stat_activity \
                  WHERE datname = current_database() AND application_name = $1",
             )
@@ -631,9 +631,9 @@ mod transaction_tests {
 
     #[test]
     fn commit_state_is_unknown_without_a_server_reply() {
-        let dropped = sqlx::Error::Io(std::io::ErrorKind::UnexpectedEof.into());
+        let dropped = pgdb::Error::Io(std::io::ErrorKind::UnexpectedEof.into());
         assert!(commit_state_unknown(&dropped));
-        assert!(commit_state_unknown(&sqlx::Error::Protocol(
+        assert!(commit_state_unknown(&pgdb::Error::Protocol(
             "bad message".into()
         )));
     }

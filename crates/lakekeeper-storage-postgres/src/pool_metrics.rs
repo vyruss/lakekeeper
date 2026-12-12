@@ -7,7 +7,7 @@
 use std::{sync::LazyLock, time::Duration};
 
 use metrics::{counter, describe_counter, describe_gauge, gauge};
-use sqlx::PgPool;
+use pgdb::PgPool;
 
 pub(crate) const METRIC_POOL_CONNECTIONS: &str = "lakekeeper_catalog_pg_pool_connections";
 pub(crate) const METRIC_POOL_MAX_CONNECTIONS: &str = "lakekeeper_catalog_pg_pool_max_connections";
@@ -53,8 +53,8 @@ fn pool_gauge_values(size: u32, num_idle: usize, max: u32) -> PoolGaugeValues {
 }
 
 /// True if the error is a connection-pool acquire timeout.
-pub(crate) fn is_pool_timeout(e: &sqlx::Error) -> bool {
-    matches!(e, sqlx::Error::PoolTimedOut)
+pub(crate) fn is_pool_timeout(e: &pgdb::Error) -> bool {
+    matches!(e, pgdb::Error::PoolTimedOut)
 }
 
 fn record_one(pool: &PgPool, pool_label: &'static str) {
@@ -124,7 +124,7 @@ mod tests {
 
     #[test]
     fn pool_timeout_is_detected_others_are_not() {
-        assert!(is_pool_timeout(&sqlx::Error::PoolTimedOut));
-        assert!(!is_pool_timeout(&sqlx::Error::RowNotFound));
+        assert!(is_pool_timeout(&pgdb::Error::PoolTimedOut));
+        assert!(!is_pool_timeout(&pgdb::Error::RowNotFound));
     }
 }

@@ -7,8 +7,8 @@ use lakekeeper::{
         secrets::{Secret, SecretId, SecretStore},
     },
 };
+use pgdb::PgPool;
 use serde::{Deserialize, Serialize};
-use sqlx::PgPool;
 
 use super::ReadWrite;
 use crate::config::CONFIG;
@@ -61,7 +61,7 @@ impl SecretStore for SecretsState {
             updated_at: Option<chrono::DateTime<chrono::Utc>>,
         }
 
-        let secret = sqlx::query_as!(
+        let secret = pgdb::query_as!(
             SecretRow,
             r#"
             SELECT 
@@ -124,7 +124,7 @@ impl SecretStore for SecretsState {
                 .build()
         })?;
 
-        let secret_id = sqlx::query_scalar!(
+        let secret_id = pgdb::query_scalar!(
             r#"
             INSERT INTO secret (secret)
             VALUES (pgp_sym_encrypt($1, $2, 'cipher-algo=aes256'))
@@ -149,7 +149,7 @@ impl SecretStore for SecretsState {
 
     /// Delete a secret
     async fn delete_secret_impl(&self, secret_id: &SecretId) -> Result<()> {
-        sqlx::query!(
+        pgdb::query!(
             r#"
             DELETE FROM secret
             WHERE secret_id = $1
@@ -180,8 +180,8 @@ mod tests {
 
     use super::*;
 
-    #[sqlx::test]
-    async fn test_write_read_secret(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_write_read_secret(pool: pgdb::PgPool) {
         let state = SecretsState::from_pools(pool.clone(), pool);
 
         let secret: StorageCredential = S3Credential::AccessKey(S3AccessKeyCredential {
@@ -198,8 +198,8 @@ mod tests {
         assert_eq!(&*read_secret.secret, &secret);
     }
 
-    #[sqlx::test]
-    async fn test_read_missing_secret(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_read_missing_secret(pool: pgdb::PgPool) {
         let state = SecretsState::from_pools(pool.clone(), pool);
         let missing_secret_id = SecretId::from(uuid::Uuid::new_v4());
         let read_secret = state
@@ -208,8 +208,8 @@ mod tests {
         assert!(read_secret.unwrap().is_none());
     }
 
-    #[sqlx::test]
-    async fn test_delete_secret(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_delete_secret(pool: pgdb::PgPool) {
         let state = SecretsState::from_pools(pool.clone(), pool);
 
         let secret: StorageCredential = S3Credential::AccessKey(S3AccessKeyCredential {

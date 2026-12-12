@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 
-use sqlx::{AssertSqlSafe, Postgres};
+use pgdb::{AssertSqlSafe, Postgres};
 
 /// Rewrite the checksum stored in `table_name` for `version` from
 /// `stored_in_db` to `new_in_file`. Used to recover when a previously-shipped
@@ -17,7 +17,7 @@ use sqlx::{AssertSqlSafe, Postgres};
 // the names and the bind order, leaving the caller's positional order
 // unchanged.
 pub(crate) async fn patch(
-    trx: &mut sqlx::Transaction<'_, Postgres>,
+    trx: &mut pgdb::Transaction<'_, Postgres>,
     table_name: &str,
     stored_in_db: Cow<'static, [u8]>,
     new_in_file: Cow<'static, [u8]>,
@@ -26,7 +26,7 @@ pub(crate) async fn patch(
     tracing::info!(
         "Fixing checksum in {table_name} for version {version}: {stored_in_db:?} -> {new_in_file:?}",
     );
-    let q = sqlx::query(AssertSqlSafe(format!(
+    let q = pgdb::query(AssertSqlSafe(format!(
         "UPDATE {table_name}
            SET checksum = $1
            WHERE version = $2 AND checksum = $3",

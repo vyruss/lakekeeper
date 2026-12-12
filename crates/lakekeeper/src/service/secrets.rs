@@ -113,7 +113,7 @@ where
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-#[cfg_attr(feature = "sqlx-postgres", derive(sqlx::Type))]
+#[cfg_attr(feature = "sqlx-postgres", derive(pgdb::Type))]
 #[cfg_attr(feature = "sqlx-postgres", sqlx(transparent))]
 #[serde(transparent)]
 // Is UUID here too strict?

@@ -14,7 +14,7 @@ use lakekeeper::{
         },
     },
 };
-use sqlx::PgConnection;
+use pgdb::PgConnection;
 use uuid::Uuid;
 
 use super::TaskEntityTypeDB;
@@ -24,7 +24,7 @@ use crate::{
     tasks::{task_entity_from_db, task_schedule_id_from_db, task_status_from_db},
 };
 
-#[derive(sqlx::FromRow, Debug)]
+#[derive(pgdb::FromRow, Debug)]
 struct TaskRow {
     task_id: Uuid,
     project_id: String,
@@ -177,7 +177,7 @@ pub(crate) async fn list_tasks(
     let entities_filter_is_none = entities.is_none();
     let (entity_ids, entity_types) = entity_filter_arrays(entities.unwrap_or_default());
 
-    let tasks = sqlx::query_as!(
+    let tasks = pgdb::query_as!(
         TaskRow,
         r#"
         -- An id freed by a hard delete can be taken by a later tabular: an entity lists only the
@@ -392,7 +392,7 @@ mod tests {
             },
         },
     };
-    use sqlx::PgPool;
+    use pgdb::PgPool;
     use uuid::Uuid;
 
     use super::*;
@@ -439,7 +439,7 @@ mod tests {
     }
 
     async fn queue_task_helper(
-        conn: &mut sqlx::PgConnection,
+        conn: &mut pgdb::PgConnection,
         queue_name: &TaskQueueName,
         entity_id: WarehouseTaskEntityId,
         project_id: ArcProjectId,
@@ -459,7 +459,7 @@ mod tests {
     }
 
     async fn queue_wh_task_helper_with_entity_name(
-        conn: &mut sqlx::PgConnection,
+        conn: &mut pgdb::PgConnection,
         queue_name: &TaskQueueName,
         entity_id: WarehouseTaskEntityId,
         entity_name: Vec<String>,
@@ -494,7 +494,7 @@ mod tests {
     }
 
     async fn queue_warehouse_task_helper(
-        conn: &mut sqlx::PgConnection,
+        conn: &mut pgdb::PgConnection,
         queue_name: &TaskQueueName,
         project_id: ArcProjectId,
         warehouse_id: WarehouseId,
@@ -523,7 +523,7 @@ mod tests {
     /// Picks the next task of the queue, which must be `expected`, and records its success.
     async fn complete_next_task(
         pool: &PgPool,
-        conn: &mut sqlx::PgConnection,
+        conn: &mut pgdb::PgConnection,
         queue_name: &TaskQueueName,
         expected: TaskId,
     ) {
@@ -536,7 +536,7 @@ mod tests {
     }
 
     async fn list_warehouse_tasks(
-        conn: &mut sqlx::PgConnection,
+        conn: &mut pgdb::PgConnection,
         warehouse_id: WarehouseId,
         project_id: &ArcProjectId,
         request: &ListTasksRequest,
@@ -560,7 +560,7 @@ mod tests {
             .collect()
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn test_list_tasks_empty_warehouse(pool: PgPool) {
         let mut conn = pool.acquire().await.unwrap();
         let (warehouse_id, project_id) = setup_warehouse(pool.clone()).await;
@@ -581,7 +581,7 @@ mod tests {
         assert!(result.next_page_token.is_none());
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn test_list_tasks_single_active_task(pool: PgPool) {
         let mut conn = pool.acquire().await.unwrap();
         let (warehouse_id, project_id) = setup_warehouse(pool.clone()).await;
@@ -638,7 +638,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn test_list_tasks_multiple_tasks_different_queues(pool: PgPool) {
         let mut conn = pool.acquire().await.unwrap();
         let (warehouse_id, project_id) = setup_warehouse(pool.clone()).await;
@@ -698,7 +698,7 @@ mod tests {
         assert!(result.tasks[0].created_at >= result.tasks[1].created_at);
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn test_list_tasks_filter_by_queue_name(pool: PgPool) {
         let mut conn = pool.acquire().await.unwrap();
         let (warehouse_id, project_id) = setup_warehouse(pool.clone()).await;
@@ -754,7 +754,7 @@ mod tests {
         assert_eq!(result.tasks[0].queue_name.as_str(), tq_name1.as_str());
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn test_list_tasks_filter_by_status(pool: PgPool) {
         let mut conn = pool.acquire().await.unwrap();
         let (warehouse_id, project_id) = setup_warehouse(pool.clone()).await;
@@ -833,7 +833,7 @@ mod tests {
         assert!(matches!(result.tasks[0].status, TaskStatus::Scheduled));
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn test_list_tasks_filter_by_entity(pool: PgPool) {
         let mut conn = pool.acquire().await.unwrap();
         let (warehouse_id, project_id) = setup_warehouse(pool.clone()).await;
@@ -898,7 +898,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn test_list_tasks_with_repeated_entity_filters_lists_each_task_once(pool: PgPool) {
         let mut conn = pool.acquire().await.unwrap();
         let (warehouse_id, project_id) = setup_warehouse(pool.clone()).await;
@@ -969,7 +969,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn test_list_tasks_filter_by_generic_table_entity(pool: PgPool) {
         let mut conn = pool.acquire().await.unwrap();
         let (warehouse_id, project_id) = setup_warehouse(pool.clone()).await;
@@ -1029,7 +1029,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn test_list_tasks_filter_by_created_date_range(pool: PgPool) {
         let mut conn = pool.acquire().await.unwrap();
         let (warehouse_id, project_id) = setup_warehouse(pool.clone()).await;
@@ -1126,7 +1126,7 @@ mod tests {
         assert!(result.tasks.is_empty());
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn test_list_tasks_pagination(pool: PgPool) {
         let mut conn = pool.acquire().await.unwrap();
         let (warehouse_id, project_id) = setup_warehouse(pool.clone()).await;
@@ -1281,7 +1281,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn test_list_tasks_pagination_mixed_active_completed(pool: PgPool) {
         let mut conn = pool.acquire().await.unwrap();
         let (warehouse_id, project_id) = setup_warehouse(pool.clone()).await;
@@ -1419,7 +1419,7 @@ mod tests {
         assert!(has_scheduled);
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn test_list_tasks_pagination_only_completed_tasks(pool: PgPool) {
         let mut conn = pool.acquire().await.unwrap();
         let (warehouse_id, project_id) = setup_warehouse(pool.clone()).await;
@@ -1516,7 +1516,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn test_list_tasks_pagination_mixed_scenarios_with_retries(pool: PgPool) {
         let mut conn = pool.acquire().await.unwrap();
         let (warehouse_id, project_id) = setup_warehouse(pool.clone()).await;
@@ -1668,7 +1668,7 @@ mod tests {
         assert_eq!(*status_counts.get("Scheduled").unwrap_or(&0), 3);
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn test_list_tasks_pagination_across_multiple_queues(pool: PgPool) {
         let mut conn = pool.acquire().await.unwrap();
         let (warehouse_id, project_id) = setup_warehouse(pool.clone()).await;
@@ -1788,7 +1788,7 @@ mod tests {
         assert!(queue_names.contains(&tq_name2));
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn test_list_tasks_completed_tasks_from_log(pool: PgPool) {
         let mut conn = pool.acquire().await.unwrap();
         let (warehouse_id, project_id) = setup_warehouse(pool.clone()).await;
@@ -1840,7 +1840,7 @@ mod tests {
         assert!(task.picked_up_at.is_some());
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn test_list_tasks_mixed_active_and_completed(pool: PgPool) {
         let mut conn = pool.acquire().await.unwrap();
         let (warehouse_id, project_id) = setup_warehouse(pool.clone()).await;
@@ -1940,7 +1940,7 @@ mod tests {
         ));
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn test_list_tasks_with_retries(pool: PgPool) {
         let mut conn = pool.acquire().await.unwrap();
         let (warehouse_id, project_id) = setup_warehouse(pool.clone()).await;
@@ -1999,7 +1999,7 @@ mod tests {
         assert_eq!(task.id.attempt, 2); // Should show the successful attempt
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn test_list_tasks_wrong_warehouse(pool: PgPool) {
         let mut conn = pool.acquire().await.unwrap();
         let (warehouse_id, project_id) = setup_warehouse(pool.clone()).await;
@@ -2039,7 +2039,7 @@ mod tests {
         assert!(result.next_page_token.is_none());
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn test_list_tasks_complex_filters(pool: PgPool) {
         let mut conn = pool.acquire().await.unwrap();
         let (warehouse_id, project_id) = setup_warehouse(pool.clone()).await;
@@ -2117,7 +2117,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn test_list_tasks_with_warehouse_filter_only_shows_warehouse_tasks(pool: PgPool) {
         let mut conn = pool.acquire().await.unwrap();
 
@@ -2184,7 +2184,7 @@ mod tests {
         assert_eq!(result.tasks.len(), 1);
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn test_list_tasks_with_project_filter_only_shows_project_tasks(pool: PgPool) {
         let mut conn = pool.acquire().await.unwrap();
 
@@ -2271,7 +2271,7 @@ mod tests {
         assert_eq!(result.tasks.len(), 1);
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn test_list_tasks_with_project_filter_and_include_sub_tasks(pool: PgPool) {
         let mut conn = pool.acquire().await.unwrap();
 
@@ -2364,7 +2364,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn test_list_tasks_with_table_and_warehouse_filter_lists_active_and_finished(
         pool: PgPool,
     ) {
@@ -2451,7 +2451,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn test_list_tasks_scheduled_warehouse_task_matches_warehouse_filter_only(pool: PgPool) {
         let mut conn = pool.acquire().await.unwrap();
         let (warehouse_id, project_id) = setup_warehouse(pool.clone()).await;
@@ -2513,7 +2513,7 @@ mod tests {
         assert_eq!(listed_attempts(&result), vec![]);
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn test_list_tasks_pagination_with_table_filter_over_finished_tasks(pool: PgPool) {
         let mut conn = pool.acquire().await.unwrap();
         let (warehouse_id, project_id) = setup_warehouse(pool.clone()).await;
@@ -2576,7 +2576,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn test_list_tasks_pagination_keeps_order_across_active_and_finished(pool: PgPool) {
         let mut conn = pool.acquire().await.unwrap();
         let (warehouse_id, project_id) = setup_warehouse(pool.clone()).await;
@@ -2632,7 +2632,7 @@ mod tests {
         assert_eq!(listed_attempts(&page_2), expected[3..]);
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn test_list_tasks_with_table_filter_lists_newest_finished_attempt(pool: PgPool) {
         let mut conn = pool.acquire().await.unwrap();
         let (warehouse_id, project_id) = setup_warehouse(pool.clone()).await;
@@ -2673,7 +2673,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn test_list_tasks_with_table_filter_lists_failed_attempt_and_active_retry(pool: PgPool) {
         let mut conn = pool.acquire().await.unwrap();
         let (warehouse_id, project_id) = setup_warehouse(pool.clone()).await;

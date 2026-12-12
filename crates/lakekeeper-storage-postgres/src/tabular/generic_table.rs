@@ -93,7 +93,7 @@ fn full_row_to_info(
 
 pub(crate) async fn create_generic_table(
     creation: GenericTableCreation,
-    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    transaction: &mut pgdb::Transaction<'_, pgdb::Postgres>,
 ) -> Result<GenericTableInfo, CreateGenericTableError> {
     let id: Uuid = *creation.generic_table_id;
 
@@ -126,7 +126,7 @@ pub(crate) async fn create_generic_table(
     let format_str = creation.format.as_str();
     let schema_clone = creation.schema.clone();
     let statistics_clone = creation.statistics.clone();
-    sqlx::query!(
+    pgdb::query!(
         r#"INSERT INTO generic_table (warehouse_id, generic_table_id, format, doc, schema_info, statistics)
         VALUES ($1, $2, $3, $4, $5, $6)"#,
         *creation.warehouse_id,
@@ -143,7 +143,7 @@ pub(crate) async fn create_generic_table(
     if !creation.properties.is_empty() {
         let keys: Vec<&str> = creation.properties.keys().map(String::as_str).collect();
         let values: Vec<&str> = creation.properties.values().map(String::as_str).collect();
-        sqlx::query!(
+        pgdb::query!(
             r#"INSERT INTO generic_table_properties (warehouse_id, generic_table_id, key, value)
             SELECT $1, $2, UNNEST($3::text[]), UNNEST($4::text[])"#,
             *creation.warehouse_id,
@@ -188,9 +188,9 @@ pub(crate) async fn load_generic_table(
     warehouse_id: WarehouseId,
     namespace_id: NamespaceId,
     table_name: &str,
-    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    transaction: &mut pgdb::Transaction<'_, pgdb::Postgres>,
 ) -> Result<GenericTableInfo, LoadGenericTableError> {
-    let row = sqlx::query_as!(
+    let row = pgdb::query_as!(
         GenericTableFullRow,
         r#"
         SELECT
@@ -247,9 +247,9 @@ pub(crate) async fn load_generic_table(
 pub(crate) async fn load_generic_table_by_id(
     warehouse_id: WarehouseId,
     generic_table_id: GenericTableId,
-    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    transaction: &mut pgdb::Transaction<'_, pgdb::Postgres>,
 ) -> Result<GenericTableInfo, LoadGenericTableError> {
-    let row = sqlx::query_as!(
+    let row = pgdb::query_as!(
         GenericTableFullRow,
         r#"
         SELECT
@@ -302,7 +302,7 @@ pub(crate) async fn list_generic_tables(
     namespace_ident: &iceberg::NamespaceIdent,
     page_size: Option<i64>,
     page_token: Option<&str>,
-    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    transaction: &mut pgdb::Transaction<'_, pgdb::Postgres>,
 ) -> Result<PaginatedMapping<GenericTableId, GenericTableListEntry>, ListGenericTablesError> {
     let page_size = CONFIG.page_size_or_pagination_default(page_size);
 
@@ -318,7 +318,7 @@ pub(crate) async fn list_generic_tables(
         .transpose()?
         .map_or((None, None), |(ts, id)| (Some(*ts), Some(*id)));
 
-    let rows = sqlx::query_as!(
+    let rows = pgdb::query_as!(
         GenericTableListRow,
         r#"
         SELECT
@@ -383,9 +383,9 @@ pub(crate) async fn drop_generic_table(
     warehouse_id: WarehouseId,
     namespace_id: NamespaceId,
     table_name: &str,
-    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    transaction: &mut pgdb::Transaction<'_, pgdb::Postgres>,
 ) -> Result<GenericTableId, DropGenericTableError> {
-    let row = sqlx::query!(
+    let row = pgdb::query!(
         r#"
         SELECT t.tabular_id as generic_table_id
         FROM tabular t
@@ -442,7 +442,7 @@ mod tests {
     use lakekeeper::service::{
         GenericTableCreation, GenericTableFormat, GenericTableId, NamespaceId,
     };
-    use sqlx::PgPool;
+    use pgdb::PgPool;
     use uuid::Uuid;
 
     use super::*;
@@ -479,7 +479,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn test_create_and_load(pool: PgPool) {
         let (_state, pool, warehouse_id, namespace_id) = setup(pool).await;
         let creation = test_creation(warehouse_id, namespace_id, "test-gt");
@@ -510,7 +510,7 @@ mod tests {
         assert_eq!(loaded.properties.get("key").unwrap(), "value");
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn test_create_duplicate_fails(pool: PgPool) {
         let (_state, pool, warehouse_id, namespace_id) = setup(pool).await;
 
@@ -537,7 +537,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn test_list_with_pagination(pool: PgPool) {
         let (_state, pool, warehouse_id, namespace_id) = setup(pool).await;
         let ns_ident = NamespaceIdent::new("test".to_string());
@@ -578,7 +578,7 @@ mod tests {
         assert_eq!(pages, vec![vec!["a", "b"], vec!["c"], vec![]]);
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn test_drop_and_verify_gone(pool: PgPool) {
         let (_state, pool, warehouse_id, namespace_id) = setup(pool).await;
 
@@ -608,7 +608,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn test_drop_not_found(pool: PgPool) {
         let (_state, pool, warehouse_id, namespace_id) = setup(pool).await;
 
@@ -624,7 +624,7 @@ mod tests {
         );
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn test_load_not_found(pool: PgPool) {
         let (_state, pool, warehouse_id, namespace_id) = setup(pool).await;
 

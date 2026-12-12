@@ -6,7 +6,7 @@ use iceberg_ext::catalog::rest::ErrorModel;
 pub type ArcProjectId = Arc<ProjectId>;
 
 #[derive(Debug, serde::Serialize, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
-#[cfg_attr(feature = "sqlx-postgres", derive(sqlx::Type))]
+#[cfg_attr(feature = "sqlx-postgres", derive(pgdb::Type))]
 #[cfg_attr(feature = "sqlx-postgres", sqlx(transparent))]
 #[serde(transparent)]
 pub struct ProjectId(String);

@@ -17,7 +17,7 @@ use lakekeeper::{
         UpdateTagDefinitionError, UpdateTagDefinitionRequest, ViewId, WarehouseId,
     },
 };
-use sqlx::{Postgres, Transaction};
+use pgdb::{Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::{
@@ -26,7 +26,7 @@ use crate::{
     tabular::TabularType,
 };
 
-#[derive(sqlx::FromRow, Debug)]
+#[derive(pgdb::FromRow, Debug)]
 struct TagDefinitionRow {
     tag_definition_id: Uuid,
     project_id: String,
@@ -92,7 +92,7 @@ pub(crate) async fn create_tag_definition(
 
     let scope: Vec<String> = scope.iter().map(|s| s.as_str().to_string()).collect();
 
-    let row = sqlx::query_as!(
+    let row = pgdb::query_as!(
         TagDefinitionRow,
         r#"
         INSERT INTO tag_definition
@@ -119,7 +119,7 @@ pub(crate) async fn create_tag_definition(
     .await
     .map_err(|e| -> CreateTagDefinitionError {
         match &e {
-            sqlx::Error::Database(db_error) => {
+            pgdb::Error::Database(db_error) => {
                 if db_error.is_unique_violation() {
                     match db_error.constraint() {
                         Some("tag_definition_name_idx") => TagNameAlreadyExists::new().into(),
@@ -138,7 +138,7 @@ pub(crate) async fn create_tag_definition(
     // Enumerated definitions carry their permitted values; insert them in the same
     // transaction so the definition and its allowed values commit atomically.
     if !allowed_values.is_empty() {
-        sqlx::query!(
+        pgdb::query!(
             r#"
             INSERT INTO tag_allowed_value (tag_definition_id, value)
             SELECT $1, v FROM UNNEST($2::text[]) v
@@ -163,9 +163,9 @@ pub(crate) async fn get_tag_definition<'e, 'c: 'e, E>(
     connection: E,
 ) -> Result<Option<TagDefinition>, CatalogBackendError>
 where
-    E: sqlx::Executor<'c, Database = sqlx::Postgres>,
+    E: pgdb::Executor<'c, Database = pgdb::Postgres>,
 {
-    let row = sqlx::query_as!(
+    let row = pgdb::query_as!(
         TagDefinitionRow,
         r#"
         SELECT
@@ -200,9 +200,9 @@ pub(crate) async fn get_tag_definition_by_name<'e, 'c: 'e, E>(
     connection: E,
 ) -> Result<Option<TagDefinition>, CatalogBackendError>
 where
-    E: sqlx::Executor<'c, Database = sqlx::Postgres>,
+    E: pgdb::Executor<'c, Database = pgdb::Postgres>,
 {
-    let row = sqlx::query_as!(
+    let row = pgdb::query_as!(
         TagDefinitionRow,
         r#"
         SELECT
@@ -238,7 +238,7 @@ pub(crate) async fn list_tag_definitions<'e, 'c: 'e, E>(
     connection: E,
 ) -> Result<ListTagDefinitionsResponse, ListTagDefinitionsError>
 where
-    E: sqlx::Executor<'c, Database = sqlx::Postgres>,
+    E: pgdb::Executor<'c, Database = pgdb::Postgres>,
 {
     let page_size = CONFIG.page_size_or_pagination_default(page_size);
 
@@ -252,7 +252,7 @@ where
         .transpose()?
         .unzip();
 
-    let rows = sqlx::query_as!(
+    let rows = pgdb::query_as!(
         TagDefinitionRow,
         r#"
         SELECT
@@ -306,9 +306,9 @@ pub(crate) async fn get_tag_allowed_values<'e, 'c: 'e, E>(
     connection: E,
 ) -> Result<Vec<String>, CatalogBackendError>
 where
-    E: sqlx::Executor<'c, Database = sqlx::Postgres>,
+    E: pgdb::Executor<'c, Database = pgdb::Postgres>,
 {
-    sqlx::query_scalar!(
+    pgdb::query_scalar!(
         r#"SELECT value FROM tag_allowed_value WHERE tag_definition_id = $1 ORDER BY value"#,
         *tag_definition_id,
     )
@@ -334,7 +334,7 @@ pub(crate) async fn update_tag_definition(
     } = request;
     let scope: Vec<String> = scope.iter().map(|s| s.as_str().to_string()).collect();
 
-    let row = sqlx::query_as!(
+    let row = pgdb::query_as!(
         TagDefinitionRow,
         r#"
         UPDATE tag_definition
@@ -360,7 +360,7 @@ pub(crate) async fn update_tag_definition(
     .await
     .map_err(|e| -> UpdateTagDefinitionError {
         match &e {
-            sqlx::Error::Database(db_error)
+            pgdb::Error::Database(db_error)
                 if db_error.is_unique_violation()
                     && db_error.constraint() == Some("tag_definition_name_idx") =>
             {
@@ -373,7 +373,7 @@ pub(crate) async fn update_tag_definition(
 
     // Allowed values are add-only: insert the requested ones, ignoring any already present.
     if !add_allowed_values.is_empty() {
-        sqlx::query!(
+        pgdb::query!(
             r#"
             INSERT INTO tag_allowed_value (tag_definition_id, value)
             SELECT $1, v FROM UNNEST($2::text[]) v
@@ -390,7 +390,7 @@ pub(crate) async fn update_tag_definition(
     // Read the merged allowed values back in the same transaction so the caller can
     // echo them without a post-commit read (which would hit a possibly-lagging
     // replica). Empty for non-enumerated definitions.
-    let allowed_values = sqlx::query_scalar!(
+    let allowed_values = pgdb::query_scalar!(
         r#"SELECT value FROM tag_allowed_value WHERE tag_definition_id = $1 ORDER BY value"#,
         *tag_definition_id,
     )
@@ -409,7 +409,7 @@ pub(crate) async fn delete_tag_definition(
     tag_definition_id: TagDefinitionId,
     transaction: &mut Transaction<'_, Postgres>,
 ) -> Result<(), DeleteTagDefinitionError> {
-    let result = sqlx::query!(
+    let result = pgdb::query!(
         "DELETE FROM tag_definition WHERE project_id = $1 AND tag_definition_id = $2",
         &**project_id,
         *tag_definition_id,
@@ -422,7 +422,7 @@ pub(crate) async fn delete_tag_definition(
             // FK's ON DELETE RESTRICT. The constraint name is stable across versions;
             // the SQLSTATE is not: Postgres 18 raises RESTRICT as `restrict_violation`
             // (23001), whereas <=17 used `foreign_key_violation` (23503).
-            sqlx::Error::Database(db_error)
+            pgdb::Error::Database(db_error)
                 if matches!(db_error.code().as_deref(), Some("23001" | "23503"))
                     && db_error.constraint() == Some("tag_definition_id_fkey") =>
             {
@@ -504,7 +504,7 @@ pub(crate) async fn apply_tag(
 
     // The `DO UPDATE ... WHERE value differs` makes a same-value re-apply a no-op: Postgres
     // performs no update and RETURNING yields no row (so the `updated_at` trigger never fires).
-    let updated = sqlx::query!(
+    let updated = pgdb::query!(
         r#"
         INSERT INTO tag
             (tag_id, tag_definition_id, warehouse_id, namespace_id, tabular_id, field_id,
@@ -528,7 +528,7 @@ pub(crate) async fn apply_tag(
     .await
     .map_err(|e| -> ApplyTagError {
         match &e {
-            sqlx::Error::Database(db_error) if db_error.is_foreign_key_violation() => {
+            pgdb::Error::Database(db_error) if db_error.is_foreign_key_violation() => {
                 match db_error.constraint() {
                     Some("tag_definition_id_fkey") => {
                         TagDefinitionIdNotFound::new(tag_definition_id).into()
@@ -561,7 +561,7 @@ pub(crate) async fn apply_tag(
 
     // No-op: an attachment with this exact value already exists. Read it back (by the same
     // unique key the ON CONFLICT targets) and report it unchanged.
-    let existing = sqlx::query!(
+    let existing = pgdb::query!(
         r#"
         SELECT tag_id, value, created_at, updated_at
         FROM tag
@@ -602,7 +602,7 @@ pub(crate) async fn remove_tag(
     tag_id: TagId,
     transaction: &mut Transaction<'_, Postgres>,
 ) -> Result<(), RemoveTagError> {
-    let result = sqlx::query!("DELETE FROM tag WHERE tag_id = $1", *tag_id)
+    let result = pgdb::query!("DELETE FROM tag WHERE tag_id = $1", *tag_id)
         .execute(&mut **transaction)
         .await
         .map_err(|e| RemoveTagError::from(e.into_catalog_backend_error()))?;
@@ -625,7 +625,7 @@ pub(crate) async fn remove_tag_for_target(
     transaction: &mut Transaction<'_, Postgres>,
 ) -> Result<Option<Tag>, RemoveTagError> {
     let cols = TagTargetColumns::from_target(target);
-    let removed = sqlx::query!(
+    let removed = pgdb::query!(
         r#"
         DELETE FROM tag
         WHERE warehouse_id = $1
@@ -678,12 +678,12 @@ pub(crate) async fn list_tags_for_target<'e, 'c: 'e, E>(
     connection: E,
 ) -> Result<Vec<TagWithName>, CatalogBackendError>
 where
-    E: sqlx::Executor<'c, Database = sqlx::Postgres>,
+    E: pgdb::Executor<'c, Database = pgdb::Postgres>,
 {
     let wh = *target.warehouse_id();
     let rows = match target {
         TagTarget::Warehouse(_) => {
-            sqlx::query_as!(
+            pgdb::query_as!(
                 TagWithNameRow,
                 r#"SELECT t.tag_id, t.tag_definition_id, t.value,
                         t.source AS "source: TagSource", t.created_at, t.updated_at, td.name
@@ -697,7 +697,7 @@ where
             .await
         }
         TagTarget::Namespace { namespace_id, .. } => {
-            sqlx::query_as!(
+            pgdb::query_as!(
                 TagWithNameRow,
                 r#"SELECT t.tag_id, t.tag_definition_id, t.value,
                         t.source AS "source: TagSource", t.created_at, t.updated_at, td.name
@@ -712,7 +712,7 @@ where
             .await
         }
         TagTarget::Tabular { tabular_id, .. } => {
-            sqlx::query_as!(
+            pgdb::query_as!(
                 TagWithNameRow,
                 r#"SELECT t.tag_id, t.tag_definition_id, t.value,
                         t.source AS "source: TagSource", t.created_at, t.updated_at, td.name
@@ -731,7 +731,7 @@ where
             field_id,
             ..
         } => {
-            sqlx::query_as!(
+            pgdb::query_as!(
                 TagWithNameRow,
                 r#"SELECT t.tag_id, t.tag_definition_id, t.value,
                         t.source AS "source: TagSource", t.created_at, t.updated_at, td.name
@@ -789,7 +789,7 @@ pub(crate) async fn list_tags_on_targets<'e, 'c: 'e, E>(
     connection: E,
 ) -> Result<Vec<TagWithName>, CatalogBackendError>
 where
-    E: sqlx::Executor<'c, Database = sqlx::Postgres>,
+    E: pgdb::Executor<'c, Database = pgdb::Postgres>,
 {
     if targets.is_empty() {
         return Ok(Vec::new());
@@ -860,7 +860,7 @@ where
     column_fields.sort_unstable();
     column_fields.dedup();
 
-    let rows = sqlx::query!(
+    let rows = pgdb::query!(
         r#"
         SELECT
             t.tag_id, t.tag_definition_id,
@@ -938,10 +938,10 @@ pub(crate) async fn list_column_tags_for_tabular<'e, 'c: 'e, E>(
     connection: E,
 ) -> Result<Vec<TagWithName>, CatalogBackendError>
 where
-    E: sqlx::Executor<'c, Database = sqlx::Postgres>,
+    E: pgdb::Executor<'c, Database = pgdb::Postgres>,
 {
     let wh = *warehouse_id;
-    let rows = sqlx::query!(
+    let rows = pgdb::query!(
         r#"SELECT t.tag_id, t.tag_definition_id, t.value,
                 t.source AS "source: TagSource", t.created_at, t.updated_at, td.name,
                 t.field_id AS "field_id!"
@@ -1037,7 +1037,7 @@ pub(crate) async fn list_tag_attachments<'e, 'c: 'e, E>(
     connection: E,
 ) -> Result<ListTagAttachmentsResponse, ListTagAttachmentsError>
 where
-    E: sqlx::Executor<'c, Database = sqlx::Postgres>,
+    E: pgdb::Executor<'c, Database = pgdb::Postgres>,
 {
     let page_size = CONFIG.page_size_or_pagination_default(page_size);
 
@@ -1051,7 +1051,7 @@ where
         .transpose()?
         .unzip();
 
-    let rows = sqlx::query!(
+    let rows = pgdb::query!(
         r#"
         SELECT
             t.tag_id,
@@ -1178,7 +1178,7 @@ pub(crate) async fn list_effective_tag_candidates<'e, 'c: 'e, E>(
     connection: E,
 ) -> Result<Vec<EffectiveTagCandidate>, CatalogBackendError>
 where
-    E: sqlx::Executor<'c, Database = sqlx::Postgres>,
+    E: pgdb::Executor<'c, Database = pgdb::Postgres>,
 {
     let warehouse_id = target.warehouse_id();
     let wh = *warehouse_id;
@@ -1188,7 +1188,7 @@ where
     // origin_namespace_id, distance, kind.
     match target {
         TagTarget::Warehouse(_) => {
-            let rows = sqlx::query!(
+            let rows = pgdb::query!(
                 r#"
                 SELECT t.tag_id, t.tag_definition_id, td.name,
                        t.value, t.source AS "source: TagSource", t.created_at, t.updated_at,
@@ -1224,7 +1224,7 @@ where
             field_id,
             ..
         } => {
-            let rows = sqlx::query!(
+            let rows = pgdb::query!(
                 r#"
                 SELECT t.tag_id, t.tag_definition_id, td.name,
                        t.value, t.source AS "source: TagSource", t.created_at, t.updated_at,
@@ -1263,7 +1263,7 @@ where
             // NOT a per-row positional slice. Own row -> distance 0 (direct); parent at
             // depth d -> D - d; warehouse -> D. `CROSS JOIN anchor` yields zero rows (not
             // a NULL distance) if the target namespace was concurrently dropped.
-            let rows = sqlx::query!(
+            let rows = pgdb::query!(
                 r#"
                 WITH anchor AS (
                     SELECT namespace_name AS path, array_length(namespace_name, 1) AS depth
@@ -1328,7 +1328,7 @@ where
             // tabular row -> distance 0; namespace at depth d -> D - d + 1; warehouse ->
             // D + 1. `CROSS JOIN anchor` yields zero rows (not a NULL distance) if the
             // tabular was concurrently dropped.
-            let rows = sqlx::query!(
+            let rows = pgdb::query!(
                 r#"
                 WITH anchor AS (
                     SELECT ns.namespace_name AS path, array_length(ns.namespace_name, 1) AS depth
@@ -1442,8 +1442,8 @@ mod tests {
         t.commit().await.unwrap();
     }
 
-    #[sqlx::test]
-    async fn test_create_tag_definition(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_create_tag_definition(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = ProjectId::new_random();
 
@@ -1514,8 +1514,8 @@ mod tests {
         ));
     }
 
-    #[sqlx::test]
-    async fn test_create_enumerated_tag_definition(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_create_enumerated_tag_definition(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = ProjectId::new_random();
         create_project(&state, &project_id).await;
@@ -1541,7 +1541,7 @@ mod tests {
         assert_eq!(def.value_kind, TagValueKind::Enumerated);
 
         // Allowed values are persisted in the child table, atomically with the definition.
-        let stored: Vec<String> = sqlx::query_scalar!(
+        let stored: Vec<String> = pgdb::query_scalar!(
             "SELECT value FROM tag_allowed_value WHERE tag_definition_id = $1 ORDER BY value",
             *tag_definition_id,
         )
@@ -1558,8 +1558,8 @@ mod tests {
         );
     }
 
-    #[sqlx::test]
-    async fn test_get_tag_definition(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_get_tag_definition(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = ProjectId::new_random();
         create_project(&state, &project_id).await;
@@ -1598,8 +1598,8 @@ mod tests {
         assert_eq!(cross, None);
     }
 
-    #[sqlx::test]
-    async fn test_get_tag_definition_by_name(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_get_tag_definition_by_name(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = ProjectId::new_random();
         create_project(&state, &project_id).await;
@@ -1642,8 +1642,8 @@ mod tests {
         assert_eq!(cross, None);
     }
 
-    #[sqlx::test]
-    async fn test_list_tag_definitions(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_list_tag_definitions(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = ProjectId::new_random();
         create_project(&state, &project_id).await;
@@ -1735,8 +1735,8 @@ mod tests {
         assert_eq!(p2, vec!["c.three"]);
     }
 
-    #[sqlx::test]
-    async fn test_get_tag_allowed_values(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_get_tag_allowed_values(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = ProjectId::new_random();
         create_project(&state, &project_id).await;
@@ -1798,8 +1798,8 @@ mod tests {
         );
     }
 
-    #[sqlx::test]
-    async fn test_update_tag_definition(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_update_tag_definition(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = ProjectId::new_random();
         create_project(&state, &project_id).await;
@@ -1911,8 +1911,8 @@ mod tests {
         ));
     }
 
-    #[sqlx::test]
-    async fn test_list_column_tags_for_tabular(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_list_column_tags_for_tabular(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (project_id, warehouse_id) =
             initialize_warehouse(state.clone(), None, None, None, true).await;
@@ -2015,8 +2015,8 @@ mod tests {
         );
     }
 
-    #[sqlx::test]
-    async fn test_apply_tag(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_apply_tag(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (project_id, warehouse_id) =
             initialize_warehouse(state.clone(), None, None, None, true).await;
@@ -2113,8 +2113,8 @@ mod tests {
         assert!(matches!(err, ApplyTagError::TagDefinitionIdNotFound(_)));
     }
 
-    #[sqlx::test]
-    async fn test_list_and_remove_tags(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_list_and_remove_tags(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (project_id, warehouse_id) =
             initialize_warehouse(state.clone(), None, None, None, true).await;
@@ -2282,8 +2282,8 @@ mod tests {
         assert!(list_tags_for_target(wh, &pool).await.unwrap().is_empty());
     }
 
-    #[sqlx::test]
-    async fn test_list_tag_attachments(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_list_tag_attachments(pool: pgdb::PgPool) {
         use lakekeeper::api::iceberg::types::PageToken;
 
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
@@ -2616,15 +2616,15 @@ mod tests {
 
     /// Each row lands on the target it belongs to, with the definition name joined, and a
     /// tabular's column tags stay out of the tabular's own set.
-    #[sqlx::test]
-    async fn test_list_tags_on_targets(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_list_tags_on_targets(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (project_id, warehouse_id) =
             initialize_warehouse(state.clone(), None, None, None, true).await;
         let (table_id, _schema) =
             create_table_with_schema(state.clone(), warehouse_id, two_col_schema()).await;
 
-        let namespace_id = sqlx::query_scalar!(
+        let namespace_id = pgdb::query_scalar!(
             "SELECT namespace_id FROM tabular WHERE warehouse_id = $1 AND tabular_id = $2",
             *warehouse_id,
             *table_id,
@@ -2769,8 +2769,8 @@ mod tests {
 
     /// Column targets match as a cross product of three arrays, so a tag on a pair nobody
     /// asked for can satisfy the SQL. The per-tuple tightening drops it.
-    #[sqlx::test]
-    async fn test_list_tags_on_targets_drops_unrequested_column_pairs(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_list_tags_on_targets_drops_unrequested_column_pairs(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (project_id, warehouse_id) =
             initialize_warehouse(state.clone(), None, None, None, true).await;
@@ -2831,7 +2831,7 @@ mod tests {
 
     /// One marker definition, scoped to warehouse, namespace, table and column.
     async fn marker_definition(
-        pool: &sqlx::PgPool,
+        pool: &pgdb::PgPool,
         project_id: &ProjectId,
         name: &str,
     ) -> TagDefinitionId {
@@ -2861,8 +2861,8 @@ mod tests {
     /// Two requested targets can together name a pair neither of them is. Only the
     /// tuple-keyed map stops it being reported, and a tabular id can be reused across
     /// warehouses, so that pair can really exist.
-    #[sqlx::test]
-    async fn test_list_tags_on_targets_drops_cross_warehouse_tabular_pairs(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_list_tags_on_targets_drops_cross_warehouse_tabular_pairs(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (_, warehouse_a) = initialize_warehouse(state.clone(), None, None, None, true).await;
         let other_project = ProjectId::new_random();
@@ -2915,8 +2915,8 @@ mod tests {
     /// The namespace arm cross-matches the same way, through separate code. A namespace id
     /// is unique today, so the crossed pair cannot exist — but the map keying is still the
     /// only thing enforcing it.
-    #[sqlx::test]
-    async fn test_list_tags_on_targets_drops_cross_warehouse_namespace_pairs(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_list_tags_on_targets_drops_cross_warehouse_namespace_pairs(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (_, warehouse_a) = initialize_warehouse(state.clone(), None, None, None, true).await;
         let other_project = ProjectId::new_random();
@@ -2925,7 +2925,7 @@ mod tests {
         let (table_x, _) =
             create_table_with_schema(state.clone(), warehouse_b, two_col_schema()).await;
         let namespace_b = NamespaceId::new(
-            sqlx::query_scalar!(
+            pgdb::query_scalar!(
                 "SELECT namespace_id FROM tabular WHERE warehouse_id = $1 AND tabular_id = $2",
                 *warehouse_b,
                 *table_x,
@@ -2971,15 +2971,15 @@ mod tests {
 
     /// These four WHERE arms duplicate four in `list_tags_for_target` and will drift. For a
     /// single target both must answer the same, as a set: only the per-target read orders.
-    #[sqlx::test]
-    async fn test_list_tags_on_targets_agrees_with_the_per_target_read(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_list_tags_on_targets_agrees_with_the_per_target_read(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (project_id, warehouse_id) =
             initialize_warehouse(state.clone(), None, None, None, true).await;
         let (table_id, _) =
             create_table_with_schema(state.clone(), warehouse_id, two_col_schema()).await;
         let namespace_id = NamespaceId::new(
-            sqlx::query_scalar!(
+            pgdb::query_scalar!(
                 "SELECT namespace_id FROM tabular WHERE warehouse_id = $1 AND tabular_id = $2",
                 *warehouse_id,
                 *table_id,
@@ -3038,8 +3038,8 @@ mod tests {
     /// Nothing joins back to `tabular`, so a soft-deleted table keeps its tags — like the
     /// per-target read and the grant fetch, which keep a dropped table's state for undrop.
     /// A `deleted_at` filter added here would break it silently.
-    #[sqlx::test]
-    async fn test_list_tags_on_targets_includes_soft_deleted_tabulars(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_list_tags_on_targets_includes_soft_deleted_tabulars(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (project_id, warehouse_id) =
             initialize_warehouse(state.clone(), None, None, None, true).await;
@@ -3064,7 +3064,7 @@ mod tests {
         .unwrap();
         txn.commit().await.unwrap();
 
-        sqlx::query!(
+        pgdb::query!(
             "UPDATE tabular SET deleted_at = now() WHERE warehouse_id = $1 AND tabular_id = $2",
             *warehouse_id,
             *table_id,
@@ -3086,8 +3086,8 @@ mod tests {
     /// The fixture: a table under `x.y`, a sibling branch `x.z` in the same batch, one
     /// definition at every level, one on the two `x` namespaces only, one on the warehouse
     /// only, and a column tag.
-    #[sqlx::test]
-    async fn test_folded_chain_matches_the_effective_tags_api(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_folded_chain_matches_the_effective_tags_api(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (project_id, warehouse_id) =
             initialize_warehouse(state.clone(), None, None, None, true).await;
@@ -3285,8 +3285,8 @@ mod tests {
         );
     }
 
-    #[sqlx::test]
-    async fn test_list_effective_tag_candidates(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_list_effective_tag_candidates(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (project_id, warehouse_id) =
             initialize_warehouse(state.clone(), None, None, None, true).await;
@@ -3294,7 +3294,7 @@ mod tests {
             create_table_with_schema(state.clone(), warehouse_id, two_col_schema()).await;
 
         // The table's containing namespace.
-        let namespace_id = sqlx::query_scalar!(
+        let namespace_id = pgdb::query_scalar!(
             "SELECT namespace_id FROM tabular WHERE warehouse_id = $1 AND tabular_id = $2",
             *warehouse_id,
             *table_id,
@@ -3419,8 +3419,8 @@ mod tests {
         );
     }
 
-    #[sqlx::test]
-    async fn test_delete_tag_definition(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_delete_tag_definition(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (project_id, warehouse_id) =
             initialize_warehouse(state.clone(), None, None, None, true).await;

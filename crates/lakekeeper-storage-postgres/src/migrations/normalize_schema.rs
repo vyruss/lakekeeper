@@ -1,6 +1,6 @@
 use anyhow::Context;
 use futures::{FutureExt, future::BoxFuture};
-use sqlx::Postgres;
+use pgdb::Postgres;
 
 use super::MigrationHook;
 use crate::tabular::table::{SchemaFieldBatch, normalized_schema::flatten_schema};
@@ -15,7 +15,7 @@ pub(crate) struct NormalizeSchemaHook;
 impl MigrationHook for NormalizeSchemaHook {
     fn apply<'c>(
         &self,
-        trx: &'c mut sqlx::Transaction<'_, Postgres>,
+        trx: &'c mut pgdb::Transaction<'_, Postgres>,
     ) -> BoxFuture<'c, anyhow::Result<()>> {
         run(trx).boxed()
     }
@@ -32,17 +32,17 @@ impl MigrationHook for NormalizeSchemaHook {
     }
 }
 
-async fn run(txn: &mut sqlx::Transaction<'_, Postgres>) -> anyhow::Result<()> {
+async fn run(txn: &mut pgdb::Transaction<'_, Postgres>) -> anyhow::Result<()> {
     // Cap every lock wait (below: two SHARE LOCKs, two ALTER DROP NOT NULL) so a busy catalog fails
     // fast and the migration rolls back to retry next boot, rather than queueing behind an unbounded
     // wait. SET LOCAL reverts at txn end. The backfills take no contended lock, so 5s never clips
     // them — they are bounded only by the migrator's per-statement timeout.
-    sqlx::query("SET LOCAL lock_timeout = '5s'")
+    pgdb::query("SET LOCAL lock_timeout = '5s'")
         .execute(&mut **txn)
         .await?;
     // Backfill both under SHARE locks first so no in-flight JSONB write is missed; defer the
     // read-blocking DROP NOT NULLs to the tail so that window is brief. table_schema goes last.
-    sqlx::query("LOCK TABLE table_schema IN SHARE MODE")
+    pgdb::query("LOCK TABLE table_schema IN SHARE MODE")
         .execute(&mut **txn)
         .await
         .context(
@@ -50,7 +50,7 @@ async fn run(txn: &mut sqlx::Transaction<'_, Postgres>) -> anyhow::Result<()> {
              (5s lock_timeout; migration retries on the next boot if writers are active)",
         )?;
     backfill(txn).await?;
-    sqlx::query("LOCK TABLE view_schema IN SHARE MODE")
+    pgdb::query("LOCK TABLE view_schema IN SHARE MODE")
         .execute(&mut **txn)
         .await
         .context(
@@ -62,7 +62,7 @@ async fn run(txn: &mut sqlx::Transaction<'_, Postgres>) -> anyhow::Result<()> {
     // Reject any write setting a non-null `schema` (an old-pod write); new NULL anchors, and blanking
     // an existing `schema` to NULL, are both allowed so a later migration can clear the column before
     // dropping it. Shared by both freeze triggers below.
-    sqlx::query(
+    pgdb::query(
         r#"CREATE FUNCTION reject_schema_write() RETURNS trigger LANGUAGE plpgsql AS $f$
            BEGIN
              IF (TG_OP = 'INSERT' AND NEW.schema IS NOT NULL)
@@ -78,14 +78,14 @@ async fn run(txn: &mut sqlx::Transaction<'_, Postgres>) -> anyhow::Result<()> {
     .await?;
 
     // Views: allow NULL anchors (drop NOT NULL) then install the freeze trigger.
-    sqlx::query("ALTER TABLE view_schema ALTER COLUMN schema DROP NOT NULL")
+    pgdb::query("ALTER TABLE view_schema ALTER COLUMN schema DROP NOT NULL")
         .execute(&mut **txn)
         .await
         .context(
             "drop NOT NULL on view_schema.schema \
              (5s lock_timeout; ACCESS EXCLUSIVE contends with reads; migration retries on the next boot)",
         )?;
-    sqlx::query(
+    pgdb::query(
         "CREATE TRIGGER view_schema_freeze_jsonb BEFORE INSERT OR UPDATE ON view_schema
          FOR EACH ROW EXECUTE FUNCTION reject_schema_write()",
     )
@@ -94,14 +94,14 @@ async fn run(txn: &mut sqlx::Transaction<'_, Postgres>) -> anyhow::Result<()> {
 
     // table_schema last: its ACCESS EXCLUSIVE (which blocks reads) is held for the shortest window
     // before commit, after all backfill work — table and view — is done.
-    sqlx::query("ALTER TABLE table_schema ALTER COLUMN schema DROP NOT NULL")
+    pgdb::query("ALTER TABLE table_schema ALTER COLUMN schema DROP NOT NULL")
         .execute(&mut **txn)
         .await
         .context(
             "drop NOT NULL on table_schema.schema \
              (5s lock_timeout; ACCESS EXCLUSIVE contends with reads; migration retries on the next boot)",
         )?;
-    sqlx::query(
+    pgdb::query(
         "CREATE TRIGGER table_schema_freeze_jsonb BEFORE INSERT OR UPDATE ON table_schema
          FOR EACH ROW EXECUTE FUNCTION reject_schema_write()",
     )
@@ -110,7 +110,7 @@ async fn run(txn: &mut sqlx::Transaction<'_, Postgres>) -> anyhow::Result<()> {
     Ok(())
 }
 
-pub(crate) async fn backfill(txn: &mut sqlx::Transaction<'_, Postgres>) -> anyhow::Result<()> {
+pub(crate) async fn backfill(txn: &mut pgdb::Transaction<'_, Postgres>) -> anyhow::Result<()> {
     const BATCH: i64 = 500;
     let (mut last_wh, mut last_tbl, mut last_sid) =
         (uuid::Uuid::nil(), uuid::Uuid::nil(), i32::MIN);
@@ -123,9 +123,9 @@ pub(crate) async fn backfill(txn: &mut sqlx::Transaction<'_, Postgres>) -> anyho
         // Keyset pagination (bounded memory) — one page at a time. Fetch the legacy JSONB as a raw
         // Value and deserialize per row below, so a single corrupt blob names its
         // (warehouse, table, schema) instead of aborting the migration with a context-free error.
-        let rows = sqlx::query!(
+        let rows = pgdb::query!(
             r#"SELECT warehouse_id, table_id, schema_id,
-                      schema as "schema!: sqlx::types::Json<serde_json::Value>"
+                      schema as "schema!: pgdb::types::Json<serde_json::Value>"
                FROM table_schema
                WHERE schema IS NOT NULL
                  AND (warehouse_id, table_id, schema_id) > ($1, $2, $3)
@@ -188,7 +188,7 @@ pub(crate) async fn backfill(txn: &mut sqlx::Transaction<'_, Postgres>) -> anyho
 }
 
 pub(crate) async fn backfill_view_schemas(
-    txn: &mut sqlx::Transaction<'_, Postgres>,
+    txn: &mut pgdb::Transaction<'_, Postgres>,
 ) -> anyhow::Result<()> {
     const BATCH: i64 = 500;
     let (mut last_wh, mut last_view, mut last_sid) =
@@ -199,9 +199,9 @@ pub(crate) async fn backfill_view_schemas(
     loop {
         // Keyset pagination (bounded memory). Raw-Value fetch + per-row deserialize so a corrupt
         // blob names its (warehouse, view, schema).
-        let rows = sqlx::query!(
+        let rows = pgdb::query!(
             r#"SELECT warehouse_id, view_id, schema_id,
-                      schema as "schema!: sqlx::types::Json<serde_json::Value>"
+                      schema as "schema!: pgdb::types::Json<serde_json::Value>"
                FROM view_schema
                WHERE schema IS NOT NULL
                  AND (warehouse_id, view_id, schema_id) > ($1, $2, $3)
@@ -268,8 +268,8 @@ mod tests {
         spec::{NestedField, PrimitiveType, Schema, Type as IcebergType},
     };
     use lakekeeper_io::Location;
+    use pgdb::PgPool;
     use serde_json::json;
-    use sqlx::PgPool;
     use uuid::Uuid;
 
     use super::NormalizeSchemaHook;
@@ -282,7 +282,7 @@ mod tests {
 
     /// Seed a legacy `view_schema` JSONB row (no schema_field yet), run the backfill,
     /// assert schema_field is populated and load_view reconstructs the schema exactly.
-    #[sqlx::test]
+    #[pgdb::test]
     async fn view_backfill_reproduces_schema_from_jsonb(pool: PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (_, wh) = initialize_warehouse(state.clone(), None, None, None, true).await;
@@ -316,7 +316,7 @@ mod tests {
 
         // Wipe schema_field rows (simulate pre-migration state) and restore JSONB on view_schema.
         let mut tx = pool.begin().await.unwrap();
-        sqlx::query("DELETE FROM schema_field WHERE warehouse_id=$1 AND tabular_id=$2")
+        pgdb::query("DELETE FROM schema_field WHERE warehouse_id=$1 AND tabular_id=$2")
             .bind(*wh)
             .bind(view_uuid)
             .execute(&mut *tx)
@@ -325,7 +325,7 @@ mod tests {
         // Restore the JSONB for each schema version so the backfill can read it.
         for s in request.schemas_iter() {
             let jsonb = serde_json::to_value(s.as_ref()).unwrap();
-            sqlx::query(
+            pgdb::query(
                 "UPDATE view_schema SET schema=$3 WHERE warehouse_id=$1 AND view_id=$2 AND schema_id=$4",
             )
             .bind(*wh)
@@ -341,7 +341,7 @@ mod tests {
         tx.commit().await.unwrap();
 
         // schema_field must now exist.
-        let sf_count: i64 = sqlx::query_scalar(
+        let sf_count: i64 = pgdb::query_scalar(
             "SELECT COUNT(*) FROM schema_field WHERE warehouse_id=$1 AND tabular_id=$2",
         )
         .bind(*wh)
@@ -375,7 +375,7 @@ mod tests {
 
     /// After NormalizeSchemaHook runs, a NULL-anchor view_schema INSERT is allowed
     /// but a non-null `schema` INSERT is rejected with SQLSTATE 55000.
-    #[sqlx::test]
+    #[pgdb::test]
     async fn view_freeze_blocks_jsonb_but_allows_null_anchor(pool: PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (_, wh) = initialize_warehouse(state.clone(), None, None, None, true).await;
@@ -408,7 +408,7 @@ mod tests {
 
         // Seed a legacy JSONB schema row (pre-freeze, column still nullable) so we can verify below
         // that the freeze permits blanking it back to NULL.
-        sqlx::query("INSERT INTO view_schema(warehouse_id, view_id, schema_id, schema) VALUES ($1,$2,$3,$4)")
+        pgdb::query("INSERT INTO view_schema(warehouse_id, view_id, schema_id, schema) VALUES ($1,$2,$3,$4)")
             .bind(*wh)
             .bind(view_uuid)
             .bind(500_i32)
@@ -426,7 +426,7 @@ mod tests {
         tx.commit().await.unwrap();
 
         // NULL-anchor insert is allowed.
-        sqlx::query("INSERT INTO view_schema(warehouse_id, view_id, schema_id) VALUES ($1,$2,$3)")
+        pgdb::query("INSERT INTO view_schema(warehouse_id, view_id, schema_id) VALUES ($1,$2,$3)")
             .bind(*wh)
             .bind(view_uuid)
             .bind(998_i32)
@@ -435,7 +435,7 @@ mod tests {
             .expect("NULL-schema anchor insert on view_schema must be allowed under freeze");
 
         // JSONB schema write is rejected with SQLSTATE 55000.
-        let err = sqlx::query(
+        let err = pgdb::query(
             "INSERT INTO view_schema(warehouse_id, view_id, schema_id, schema) VALUES ($1,$2,$3,$4)",
         )
         .bind(*wh)
@@ -454,7 +454,7 @@ mod tests {
 
         // Blanking an existing JSONB schema back to NULL is allowed (so a later cleanup migration can
         // clear the column before dropping it) — the freeze rejects only writes that SET a non-null.
-        let affected = sqlx::query(
+        let affected = pgdb::query(
             "UPDATE view_schema SET schema = NULL WHERE warehouse_id = $1 AND view_id = $2 AND schema_id = $3",
         )
         .bind(*wh)
@@ -478,7 +478,7 @@ mod tests {
     /// reuse path.
     ///
     /// Strategy: 1 seed field + 100 schemas × 100 fields = 10_001 field rows (> FIELD_FLUSH_THRESHOLD).
-    #[sqlx::test]
+    #[pgdb::test]
     async fn batched_backfill_exceeds_flush_threshold(pool: PgPool) {
         // We need a real table row as a FK anchor. Use `create_table_with_schema` to
         // create one seed table, then insert extra schema versions directly.
@@ -499,7 +499,7 @@ mod tests {
 
         // Wipe schema_field rows for the seed schema so the backfill re-populates them cleanly.
         let mut tx = pool.begin().await.unwrap();
-        sqlx::query("DELETE FROM schema_field WHERE warehouse_id=$1 AND tabular_id=$2")
+        pgdb::query("DELETE FROM schema_field WHERE warehouse_id=$1 AND tabular_id=$2")
             .bind(*wh)
             .bind(*table_id)
             .execute(&mut *tx)
@@ -513,7 +513,7 @@ mod tests {
             {"id":1,"name":"seed","required":true,"type":"long"}
         ]});
         let mut tx = pool.begin().await.unwrap();
-        sqlx::query("UPDATE table_schema SET schema=$3 WHERE warehouse_id=$1 AND table_id=$2 AND schema_id=0")
+        pgdb::query("UPDATE table_schema SET schema=$3 WHERE warehouse_id=$1 AND table_id=$2 AND schema_id=0")
             .bind(*wh)
             .bind(*table_id)
             .bind(&seed_jsonb)
@@ -533,7 +533,7 @@ mod tests {
                 "schema-id": schema_ver,
                 "fields": fields
             });
-            sqlx::query(
+            pgdb::query(
                 "INSERT INTO table_schema(warehouse_id, table_id, schema_id, schema) VALUES ($1,$2,$3,$4)",
             )
             .bind(*wh)
@@ -552,7 +552,7 @@ mod tests {
         tx.commit().await.unwrap();
 
         // schema_field must have exactly 10_001 rows: 1 (seed) + 100 schemas × 100 fields.
-        let total: i64 = sqlx::query_scalar(
+        let total: i64 = pgdb::query_scalar(
             "SELECT COUNT(*) FROM schema_field WHERE warehouse_id=$1 AND tabular_id=$2",
         )
         .bind(*wh)
@@ -563,7 +563,7 @@ mod tests {
         assert_eq!(total, 10_001, "backfill must persist all 10_001 field rows");
 
         // Spot-check: the seed field (field_id=1) round-trips.
-        let sf_rows = sqlx::query!(
+        let sf_rows = pgdb::query!(
             r#"SELECT schema_id, field_id, name FROM schema_field
                WHERE warehouse_id=$1 AND tabular_id=$2 AND schema_id=0"#,
             *wh,
@@ -581,7 +581,7 @@ mod tests {
         assert_eq!(sf_rows[0].name, "seed");
 
         // Spot-check: schema_ver=100 must have 100 field rows.
-        let last_count: i64 = sqlx::query_scalar(
+        let last_count: i64 = pgdb::query_scalar(
             "SELECT COUNT(*) FROM schema_field WHERE warehouse_id=$1 AND tabular_id=$2 AND schema_id=100",
         )
         .bind(*wh)
@@ -600,7 +600,7 @@ mod tests {
     /// A legacy JSONB whose embedded schema-id disagrees with its anchor `schema_id` column is
     /// corrupt source data. The backfill must reject it loud (naming both ids) rather than silently
     /// normalize under the column id, because the migration then drops the JSONB irreversibly.
-    #[sqlx::test]
+    #[pgdb::test]
     async fn backfill_rejects_schema_id_mismatch(pool: PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (_, wh) = initialize_warehouse(state.clone(), None, None, None, true).await;
@@ -620,7 +620,7 @@ mod tests {
         // Pre-migration state, but with a corrupt JSONB whose embedded schema-id (999) disagrees
         // with the anchor row's schema_id column (0).
         let mut tx = pool.begin().await.unwrap();
-        sqlx::query("DELETE FROM schema_field WHERE warehouse_id=$1 AND tabular_id=$2")
+        pgdb::query("DELETE FROM schema_field WHERE warehouse_id=$1 AND tabular_id=$2")
             .bind(*wh)
             .bind(*table_id)
             .execute(&mut *tx)
@@ -629,7 +629,7 @@ mod tests {
         let corrupt = json!({"type":"struct","schema-id":999,"fields":[
             {"id":1,"name":"seed","required":true,"type":"long"}
         ]});
-        sqlx::query(
+        pgdb::query(
             "UPDATE table_schema SET schema=$3 WHERE warehouse_id=$1 AND table_id=$2 AND schema_id=0",
         )
         .bind(*wh)
@@ -658,7 +658,7 @@ mod tests {
     ///
     /// Seeding uses set-based SQL (generate_series) to avoid 100k round-trips.
     #[ignore]
-    #[sqlx::test]
+    #[pgdb::test]
     async fn bench_backfill_100k(pool: PgPool) {
         use std::time::Instant;
 
@@ -727,11 +727,11 @@ mod tests {
         let mut conn = pool.acquire().await.unwrap();
 
         // Temp table of UUIDs — one per synthetic table. Visible only within this connection.
-        sqlx::query("CREATE TEMP TABLE _bench_ids (tabular_id uuid NOT NULL)")
+        pgdb::query("CREATE TEMP TABLE _bench_ids (tabular_id uuid NOT NULL)")
             .execute(&mut *conn)
             .await
             .unwrap();
-        sqlx::query("INSERT INTO _bench_ids SELECT gen_random_uuid() FROM generate_series(1, $1)")
+        pgdb::query("INSERT INTO _bench_ids SELECT gen_random_uuid() FROM generate_series(1, $1)")
             .bind(N_TABLES)
             .execute(&mut *conn)
             .await
@@ -740,7 +740,7 @@ mod tests {
         // Insert into tabular. Required columns: warehouse_id, tabular_id, namespace_id, name, typ,
         // fs_protocol, fs_location, and tabular_namespace_name (text[], NOT NULL, FK to
         // namespace.namespace_name — looked up below so the FK is satisfied).
-        sqlx::query(
+        pgdb::query(
             "INSERT INTO tabular (warehouse_id, tabular_id, namespace_id, name, typ, fs_protocol, fs_location, tabular_namespace_name)
              SELECT $1, b.tabular_id, $2, 'bench_tbl_' || b.tabular_id, 'table',
                     's3',
@@ -758,7 +758,7 @@ mod tests {
 
         // Insert into "table". table_format_version, last_column_id, last_sequence_number,
         // last_updated_ms, last_partition_id, and next_row_id are all NOT NULL.
-        sqlx::query(
+        pgdb::query(
             "INSERT INTO \"table\" (warehouse_id, table_id, table_format_version, last_column_id, last_sequence_number, last_updated_ms, last_partition_id, next_row_id)
              SELECT $1, b.tabular_id, '2', 20, 0, 0, 999, 0 FROM _bench_ids b",
         )
@@ -768,7 +768,7 @@ mod tests {
         .unwrap();
 
         // Insert into table_schema (warehouse_id, table_id, schema_id, schema).
-        sqlx::query(
+        pgdb::query(
             "INSERT INTO table_schema (warehouse_id, table_id, schema_id, schema)
              SELECT $1, b.tabular_id, 0, $2::jsonb FROM _bench_ids b",
         )
@@ -791,7 +791,7 @@ mod tests {
 
         // Count resulting schema_field rows.
         let sf_count: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM schema_field WHERE warehouse_id = $1")
+            pgdb::query_scalar("SELECT COUNT(*) FROM schema_field WHERE warehouse_id = $1")
                 .bind(*wh)
                 .fetch_one(&pool)
                 .await

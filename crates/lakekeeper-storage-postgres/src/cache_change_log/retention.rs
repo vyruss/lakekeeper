@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use sqlx::{PgConnection, PgPool};
+use pgdb::{PgConnection, PgPool};
 
 use super::begin_with_timeout;
 
@@ -18,7 +18,7 @@ const PRUNE_STATEMENT_TIMEOUT: Duration = Duration::from_secs(30);
 /// the number of rows deleted, or `None` when another instance is pruning. Every
 /// transaction of the run takes the pruning lock; the run skips or stops when another
 /// instance holds it.
-pub(crate) async fn prune(pool: &PgPool, retention: Duration) -> sqlx::Result<Option<u64>> {
+pub(crate) async fn prune(pool: &PgPool, retention: Duration) -> pgdb::Result<Option<u64>> {
     prune_in_batches(pool, retention, PRUNE_BATCH_ROWS).await
 }
 
@@ -26,7 +26,7 @@ async fn prune_in_batches(
     pool: &PgPool,
     retention: Duration,
     batch_rows: i64,
-) -> sqlx::Result<Option<u64>> {
+) -> pgdb::Result<Option<u64>> {
     let mut conn = pool.acquire().await?;
     let mut deleted: Option<u64> = None;
     while let Some(rows) = delete_batch(&mut conn, retention, batch_rows).await? {
@@ -44,9 +44,9 @@ async fn delete_batch(
     conn: &mut PgConnection,
     retention: Duration,
     limit: i64,
-) -> sqlx::Result<Option<u64>> {
+) -> pgdb::Result<Option<u64>> {
     let mut tx = begin_with_timeout(conn, PRUNE_STATEMENT_TIMEOUT).await?;
-    let locked = sqlx::query_scalar!(
+    let locked = pgdb::query_scalar!(
         r#"SELECT pg_try_advisory_xact_lock(
                hashtextextended(to_regclass('cache_change_log')::oid::text, $1)
            ) AS "locked!""#,
@@ -58,7 +58,7 @@ async fn delete_batch(
         return Ok(None);
     }
     // Deleted by ctid: log rows are never updated.
-    let rows = sqlx::query_scalar!(
+    let rows = pgdb::query_scalar!(
         r#"
         WITH deleted AS (
             DELETE FROM cache_change_log
@@ -88,7 +88,7 @@ mod tests {
 
     /// Make the rows of `keys` look `minutes` old.
     async fn age(pool: &PgPool, keys: &[&str], minutes: i32) {
-        sqlx::query(
+        pgdb::query(
             "UPDATE cache_change_log SET changed_at = now() - make_interval(mins => $2)
              WHERE keys[1] = ANY($1)",
         )
@@ -100,16 +100,16 @@ mod tests {
     }
 
     async fn remaining_keys(pool: &PgPool) -> Vec<String> {
-        sqlx::query_scalar("SELECT keys[1] FROM cache_change_log ORDER BY xid, id")
+        pgdb::query_scalar("SELECT keys[1] FROM cache_change_log ORDER BY xid, id")
             .fetch_all(pool)
             .await
             .unwrap()
     }
 
     /// Hold the pruning lock of the log table `table` in an open transaction.
-    async fn hold_lock(pool: &PgPool, table: &str) -> sqlx::Transaction<'static, sqlx::Postgres> {
+    async fn hold_lock(pool: &PgPool, table: &str) -> pgdb::Transaction<'static, pgdb::Postgres> {
         let mut tx = pool.begin().await.unwrap();
-        sqlx::query(
+        pgdb::query(
             "SELECT pg_advisory_xact_lock(hashtextextended(to_regclass($1)::oid::text, $2))",
         )
         .bind(table)
@@ -120,7 +120,7 @@ mod tests {
         tx
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn deletes_the_rows_older_than_the_retention(pool: PgPool) {
         for key in ["old", "young", "new"] {
             record(&pool, "secret", key).await;
@@ -132,7 +132,7 @@ mod tests {
         assert_eq!(remaining_keys(&pool).await, ["young", "new"]);
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn deletes_in_batches_until_no_old_row_is_left(pool: PgPool) {
         let keys = ["k1", "k2", "k3", "k4", "k5"];
         for key in keys {
@@ -147,7 +147,7 @@ mod tests {
         assert_eq!(remaining_keys(&pool).await, Vec::<String>::new());
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn a_run_skips_while_another_instance_prunes_the_same_log(pool: PgPool) {
         record(&pool, "secret", "old").await;
         age(&pool, &["old"], 120).await;
@@ -158,11 +158,11 @@ mod tests {
         lock.rollback().await.unwrap();
     }
 
-    #[sqlx::test]
+    #[pgdb::test]
     async fn the_lock_of_a_log_in_another_schema_does_not_block_a_run(pool: PgPool) {
         record(&pool, "secret", "old").await;
         age(&pool, &["old"], 120).await;
-        sqlx::raw_sql(
+        pgdb::raw_sql(
             "CREATE SCHEMA other_lakekeeper;
              CREATE TABLE other_lakekeeper.cache_change_log (LIKE cache_change_log)",
         )

@@ -2,7 +2,7 @@ use lakekeeper::{
     api::ErrorModel,
     service::{CatalogBackendError, CatalogBackendErrorType, DatabaseIntegrityError, UserId},
 };
-use sqlx::postgres::{PgDatabaseError, PgSeverity};
+use pgdb::postgres::{PgDatabaseError, PgSeverity};
 
 pub(crate) fn user_id_from_db(s: &str) -> Result<UserId, DatabaseIntegrityError> {
     UserId::try_from(s).map_err(|e| DatabaseIntegrityError::new(e.message))
@@ -11,7 +11,7 @@ pub(crate) fn user_id_from_db(s: &str) -> Result<UserId, DatabaseIntegrityError>
 /// Whether a transaction whose `COMMIT` failed with `error` may have been committed. A rollback is
 /// proven only by an ERROR outside SQLSTATE 40003 and the classes 08, 53, 57, 58 and XX, or by
 /// the FATAL idle-in-transaction timeout (25P03), which ends the session before `COMMIT` runs.
-pub(crate) fn commit_state_unknown(error: &sqlx::Error) -> bool {
+pub(crate) fn commit_state_unknown(error: &pgdb::Error) -> bool {
     let Some(db) = error
         .as_database_error()
         .and_then(|e| e.try_downcast_ref::<PgDatabaseError>())
@@ -42,7 +42,7 @@ where
     fn into_catalog_backend_error(self) -> CatalogBackendError;
 }
 
-impl DBErrorHandler for sqlx::Error {
+impl DBErrorHandler for pgdb::Error {
     fn into_error_model(self, message: impl Into<String>) -> ErrorModel {
         match self {
             Self::Database(ref db) => {

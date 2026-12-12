@@ -29,7 +29,7 @@ use lakekeeper::{
         WarehouseVersion, registered_system_roles, storage::StorageProfile, system_role_requests,
     },
 };
-use sqlx::{PgPool, types::Json};
+use pgdb::{PgPool, types::Json};
 
 use super::CatalogState;
 use crate::{
@@ -40,7 +40,7 @@ use crate::{
 pub(super) async fn set_warehouse_deletion_profile<
     'c,
     'e: 'c,
-    E: sqlx::Executor<'c, Database = sqlx::Postgres>,
+    E: pgdb::Executor<'c, Database = pgdb::Postgres>,
 >(
     warehouse_id: WarehouseId,
     deletion_profile: &TabularDeleteProfile,
@@ -51,7 +51,7 @@ pub(super) async fn set_warehouse_deletion_profile<
         .map(|dur| dur.num_seconds());
     let prof = DbTabularDeleteProfile::from(*deletion_profile);
 
-    let row_count = sqlx::query_as!(
+    let row_count = pgdb::query_as!(
         WarehouseRecord,
         r#"
             UPDATE warehouse
@@ -92,7 +92,7 @@ pub(super) async fn set_warehouse_deletion_profile<
 pub(crate) async fn create_warehouse(
     project_id: &ProjectId,
     request: CatalogCreateWarehouseRequest,
-    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    transaction: &mut pgdb::Transaction<'_, pgdb::Postgres>,
 ) -> Result<ResolvedWarehouse, CatalogCreateWarehouseError> {
     let CatalogCreateWarehouseRequest {
         warehouse_name,
@@ -117,7 +117,7 @@ pub(crate) async fn create_warehouse(
         .default_format_version
         .map(format_version_to_db);
 
-    let warehouse = sqlx::query_as!(
+    let warehouse = pgdb::query_as!(
         WarehouseRecord,
         r#"WITH
             whi AS (INSERT INTO warehouse (
@@ -171,7 +171,7 @@ pub(crate) async fn create_warehouse(
     .fetch_one(&mut **transaction)
     .await
     .map_err(|e| match &e {
-        sqlx::Error::Database(db_err) => match db_err.constraint() {
+        pgdb::Error::Database(db_err) => match db_err.constraint() {
             // ToDo: Get constraint name from const
             Some("unique_warehouse_name_in_project") => CatalogCreateWarehouseError::from(
                 WarehouseAlreadyExists::new(warehouse_name, project_id.clone()),
@@ -197,9 +197,9 @@ pub(crate) async fn create_warehouse(
 pub(crate) async fn rename_project(
     project_id: &ProjectId,
     new_name: &str,
-    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    transaction: &mut pgdb::Transaction<'_, pgdb::Postgres>,
 ) -> lakekeeper::service::Result<()> {
-    let row_count = sqlx::query!(
+    let row_count = pgdb::query!(
         "UPDATE project
             SET project_name = $1
             WHERE project_id = $2",
@@ -228,9 +228,9 @@ pub(crate) async fn rename_project(
 pub async fn create_project(
     project_id: &ProjectId,
     project_name: String,
-    transaction: &mut sqlx::Transaction<'static, sqlx::Postgres>,
+    transaction: &mut pgdb::Transaction<'static, pgdb::Postgres>,
 ) -> lakekeeper::service::Result<()> {
-    let Some(_project_id) = sqlx::query_scalar!(
+    let Some(_project_id) = pgdb::query_scalar!(
         r#"
         INSERT INTO project (project_name, project_id)
         VALUES ($1, $2)
@@ -282,9 +282,9 @@ pub async fn create_project(
 
 pub(crate) async fn get_project(
     project_id: &ProjectId,
-    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    transaction: &mut pgdb::Transaction<'_, pgdb::Postgres>,
 ) -> lakekeeper::service::Result<Option<GetProjectResponse>> {
-    let project = sqlx::query!(
+    let project = pgdb::query!(
         r#"
         SELECT
             project_name,
@@ -322,11 +322,11 @@ pub(crate) async fn get_project(
 /// committed while this waited, and none can follow.
 pub(crate) async fn delete_project(
     project_id: &ProjectId,
-    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    transaction: &mut pgdb::Transaction<'_, pgdb::Postgres>,
 ) -> lakekeeper::service::Result<Vec<UserId>> {
     // Delete schedules before the project row is locked: the materializer holds a schedule row
     // while its task insert waits for the project row.
-    sqlx::query!(
+    pgdb::query!(
         "DELETE FROM task_schedule WHERE project_id = $1",
         project_id
     )
@@ -334,7 +334,7 @@ pub(crate) async fn delete_project(
     .await
     .map_err(|e| e.into_error_model("Error deleting project task schedules"))?;
 
-    let locked = sqlx::query_scalar!(
+    let locked = pgdb::query_scalar!(
         r#"SELECT 1 AS "locked!" FROM project WHERE project_id = $1 FOR UPDATE"#,
         project_id
     )
@@ -345,7 +345,7 @@ pub(crate) async fn delete_project(
         return Err(ErrorModel::not_found("Project not found", "ProjectNotFound", None).into());
     }
 
-    let synced_users = sqlx::query_scalar!(
+    let synced_users = pgdb::query_scalar!(
         r#"SELECT DISTINCT user_id FROM role_assignment_sync WHERE project_id = $1"#,
         project_id
     )
@@ -353,11 +353,11 @@ pub(crate) async fn delete_project(
     .await
     .map_err(|e| e.into_error_model("Error deleting project"))?;
 
-    sqlx::query!(r#"DELETE FROM project WHERE project_id = $1"#, project_id)
+    pgdb::query!(r#"DELETE FROM project WHERE project_id = $1"#, project_id)
         .execute(&mut **transaction)
         .await
         .map_err(|e| match &e {
-            sqlx::Error::Database(db_error) => {
+            pgdb::Error::Database(db_error) => {
                 if db_error.is_foreign_key_violation() {
                     ErrorModel::conflict(
                         "Project is not empty",
@@ -377,7 +377,7 @@ pub(crate) async fn delete_project(
         .collect()
 }
 
-#[derive(sqlx::FromRow, Debug, PartialEq)]
+#[derive(pgdb::FromRow, Debug, PartialEq)]
 struct WarehouseRecord {
     project_id: String,
     warehouse_id: uuid::Uuid,
@@ -431,14 +431,14 @@ impl TryFrom<WarehouseRecord> for ResolvedWarehouse {
 pub(crate) async fn list_warehouses<
     'e,
     'c: 'e,
-    E: sqlx::Executor<'c, Database = sqlx::Postgres>,
+    E: pgdb::Executor<'c, Database = pgdb::Postgres>,
 >(
     project_id: &ProjectId,
     include_status: Option<Vec<WarehouseStatus>>,
     catalog_state: E,
 ) -> Result<Vec<ResolvedWarehouse>, CatalogListWarehousesError> {
     let include_status = include_status.unwrap_or_else(|| vec![WarehouseStatus::Active]);
-    let warehouses = sqlx::query_as!(
+    let warehouses = pgdb::query_as!(
         WarehouseRecord,
         r#"
             SELECT 
@@ -478,7 +478,7 @@ pub(super) async fn get_warehouse_by_name(
     project_id: &ProjectId,
     catalog_state: CatalogState,
 ) -> Result<Option<ResolvedWarehouse>, CatalogGetWarehouseByNameError> {
-    let warehouse = sqlx::query_as!(
+    let warehouse = pgdb::query_as!(
         WarehouseRecord,
         r#"
         SELECT
@@ -516,12 +516,12 @@ pub(super) async fn get_warehouse_by_name(
 pub(crate) async fn get_warehouse_by_id<
     'e,
     'c: 'e,
-    E: sqlx::Executor<'c, Database = sqlx::Postgres>,
+    E: pgdb::Executor<'c, Database = pgdb::Postgres>,
 >(
     warehouse_id: WarehouseId,
     catalog_state: E,
 ) -> Result<Option<ResolvedWarehouse>, CatalogGetWarehouseByIdError> {
-    let warehouse = sqlx::query_as!(
+    let warehouse = pgdb::query_as!(
         WarehouseRecord,
         r#"
         SELECT 
@@ -555,12 +555,12 @@ pub(crate) async fn get_warehouse_by_id<
     }
 }
 
-pub(crate) async fn list_projects<'e, 'c: 'e, E: sqlx::Executor<'c, Database = sqlx::Postgres>>(
+pub(crate) async fn list_projects<'e, 'c: 'e, E: pgdb::Executor<'c, Database = pgdb::Postgres>>(
     project_ids: Option<HashSet<ProjectId>>,
     connection: E,
 ) -> lakekeeper::service::Result<Vec<GetProjectResponse>> {
     let return_all = project_ids.is_none();
-    let projects = sqlx::query!(
+    let projects = pgdb::query!(
         r#"
         SELECT project_id, project_name FROM project WHERE project_id = ANY($1) or $2
         "#,
@@ -585,9 +585,9 @@ pub(crate) async fn list_projects<'e, 'c: 'e, E: sqlx::Executor<'c, Database = s
 pub(crate) async fn delete_warehouse(
     warehouse_id: WarehouseId,
     DeleteWarehouseQuery { force }: DeleteWarehouseQuery,
-    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    transaction: &mut pgdb::Transaction<'_, pgdb::Postgres>,
 ) -> Result<DeletedWarehouse, CatalogDeleteWarehouseError> {
-    let unfinished_task_counts_per_queue = sqlx::query!(
+    let unfinished_task_counts_per_queue = pgdb::query!(
         r#"WITH active_tasks as (SELECT task_id, queue_name, status from task WHERE warehouse_id = $1)
             SELECT COUNT(task_id) as "task_count!", queue_name FROM active_tasks GROUP BY queue_name"#,
         *warehouse_id,
@@ -607,7 +607,7 @@ pub(crate) async fn delete_warehouse(
 
     // The row stays locked until the transaction ends, so the protection checked here and
     // the project, name and secret the DELETE returns all describe the row it removes.
-    let protected = sqlx::query_scalar!(
+    let protected = pgdb::query_scalar!(
         "SELECT protected FROM warehouse WHERE warehouse_id = $1 FOR UPDATE",
         *warehouse_id
     )
@@ -619,7 +619,7 @@ pub(crate) async fn delete_warehouse(
         return Err(WarehouseProtected::new().into());
     }
 
-    let deleted = sqlx::query!(
+    let deleted = pgdb::query!(
         r#"DELETE FROM warehouse WHERE warehouse_id = $1
            RETURNING project_id, warehouse_name, storage_secret_id"#,
         *warehouse_id
@@ -638,12 +638,12 @@ pub(crate) async fn delete_warehouse(
 /// A task inserted after [`delete_warehouse`] checked for unfinished tasks fails the DELETE
 /// on `task_warehouse_id_fk`, and gets the same error as that check.
 fn delete_warehouse_error(
-    e: sqlx::Error,
+    e: pgdb::Error,
     warehouse_id: WarehouseId,
 ) -> CatalogDeleteWarehouseError {
     match &e {
-        sqlx::Error::RowNotFound => WarehouseIdNotFound::new(warehouse_id).into(),
-        sqlx::Error::Database(db_error) if db_error.is_foreign_key_violation() => {
+        pgdb::Error::RowNotFound => WarehouseIdNotFound::new(warehouse_id).into(),
+        pgdb::Error::Database(db_error) if db_error.is_foreign_key_violation() => {
             if db_error.constraint() == Some("task_warehouse_id_fk") {
                 WarehouseHasUnfinishedTasks::new().into()
             } else {
@@ -657,9 +657,9 @@ fn delete_warehouse_error(
 pub(crate) async fn rename_warehouse(
     warehouse_id: WarehouseId,
     new_name: &str,
-    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    transaction: &mut pgdb::Transaction<'_, pgdb::Postgres>,
 ) -> Result<RenamedWarehouse, CatalogRenameWarehouseError> {
-    let previous_name = sqlx::query_scalar!(
+    let previous_name = pgdb::query_scalar!(
         "SELECT warehouse_name FROM warehouse WHERE warehouse_id = $1 AND status = 'active' FOR UPDATE",
         *warehouse_id
     )
@@ -668,7 +668,7 @@ pub(crate) async fn rename_warehouse(
     .map_err(DBErrorHandler::into_catalog_backend_error)?
     .ok_or_else(|| WarehouseIdNotFound::new(warehouse_id))?;
 
-    let warehouse = sqlx::query_as!(
+    let warehouse = pgdb::query_as!(
         WarehouseRecord,
         r#"UPDATE warehouse
             SET warehouse_name = $1
@@ -710,9 +710,9 @@ pub(crate) async fn rename_warehouse(
 pub(crate) async fn set_warehouse_status(
     warehouse_id: WarehouseId,
     status: WarehouseStatus,
-    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    transaction: &mut pgdb::Transaction<'_, pgdb::Postgres>,
 ) -> Result<ResolvedWarehouse, SetWarehouseStatusError> {
-    let row_count = sqlx::query_as!(
+    let row_count = pgdb::query_as!(
         WarehouseRecord,
         r#"UPDATE warehouse
             SET status = $1
@@ -750,9 +750,9 @@ pub(crate) async fn set_warehouse_status(
 pub(crate) async fn set_warehouse_protection(
     warehouse_id: WarehouseId,
     protected: bool,
-    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    transaction: &mut pgdb::Transaction<'_, pgdb::Postgres>,
 ) -> Result<ResolvedWarehouse, SetWarehouseProtectedError> {
-    let warehouse = sqlx::query_as!(
+    let warehouse = pgdb::query_as!(
         WarehouseRecord,
         r#"UPDATE warehouse
             SET protected = $1
@@ -790,9 +790,9 @@ pub(crate) async fn set_warehouse_protection(
 pub(crate) async fn set_warehouse_managed_by(
     warehouse_id: WarehouseId,
     managed_by: ManagedBy,
-    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    transaction: &mut pgdb::Transaction<'_, pgdb::Postgres>,
 ) -> Result<ResolvedWarehouse, SetWarehouseManagedByError> {
-    let warehouse = sqlx::query_as!(
+    let warehouse = pgdb::query_as!(
         WarehouseRecord,
         r#"UPDATE warehouse
             SET managed_by = $1
@@ -838,13 +838,13 @@ pub(crate) async fn set_warehouse_managed_by(
 pub(crate) async fn ensure_warehouse_spec_mutable(
     warehouse_id: WarehouseId,
     bypass: bool,
-    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    transaction: &mut pgdb::Transaction<'_, pgdb::Postgres>,
 ) -> Result<(), EnsureWarehouseSpecMutableError> {
     if bypass {
         return Ok(());
     }
 
-    let managed_by = sqlx::query_scalar!(
+    let managed_by = pgdb::query_scalar!(
         r#"SELECT managed_by as "managed_by: ManagedBy"
            FROM warehouse WHERE warehouse_id = $1 FOR UPDATE"#,
         *warehouse_id
@@ -865,12 +865,12 @@ pub(crate) async fn ensure_warehouse_spec_mutable(
 pub(crate) async fn set_warehouse_format_version_policy(
     warehouse_id: WarehouseId,
     policy: &WarehouseFormatVersionPolicy,
-    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    transaction: &mut pgdb::Transaction<'_, pgdb::Postgres>,
 ) -> Result<ResolvedWarehouse, SetWarehouseFormatVersionPolicyError> {
     let allowed_format_versions_db = format_version_versions_to_db(&policy.allowed_format_versions);
     let default_format_version_db = policy.default_format_version.map(format_version_to_db);
 
-    let warehouse = sqlx::query_as!(
+    let warehouse = pgdb::query_as!(
         WarehouseRecord,
         r#"UPDATE warehouse
             SET allowed_format_versions = $1, default_format_version = $2
@@ -910,12 +910,12 @@ pub(crate) async fn update_storage_profile(
     warehouse_id: WarehouseId,
     storage_profile: StorageProfile,
     storage_secret_id: Option<SecretId>,
-    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    transaction: &mut pgdb::Transaction<'_, pgdb::Postgres>,
 ) -> Result<UpdatedWarehouseStorage, UpdateWarehouseStorageProfileError> {
     let storage_profile_ser =
         serde_json::to_value(storage_profile).map_err(StorageProfileSerializationError::from)?;
 
-    let previous_secret_id = sqlx::query_scalar!(
+    let previous_secret_id = pgdb::query_scalar!(
         "SELECT storage_secret_id FROM warehouse WHERE warehouse_id = $1 AND status = 'active' FOR NO KEY UPDATE",
         *warehouse_id
     )
@@ -924,7 +924,7 @@ pub(crate) async fn update_storage_profile(
     .map_err(DBErrorHandler::into_catalog_backend_error)?
     .ok_or_else(|| WarehouseIdNotFound::new(warehouse_id))?;
 
-    let warehouse = sqlx::query_as!(
+    let warehouse = pgdb::query_as!(
         WarehouseRecord,
         r#"
             UPDATE warehouse
@@ -965,7 +965,7 @@ pub(crate) async fn update_storage_profile(
     })
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, sqlx::Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, pgdb::Type)]
 #[sqlx(type_name = "tabular_delete_mode", rename_all = "kebab-case")]
 enum DbTabularDeleteProfile {
     Soft,
@@ -1063,7 +1063,7 @@ pub(crate) async fn get_warehouse_stats(
         .transpose()?
         .unzip();
 
-    let stats = sqlx::query!(
+    let stats = pgdb::query!(
         r#"
         SELECT
             number_of_views as "number_of_views!",
@@ -1165,20 +1165,20 @@ pub mod test {
     /// legacy `table_schema.schema` column nullable, so the normalized-schema write path is
     /// exercisable in tests. Idempotent. The freeze trigger only exists after the data-migration
     /// hook runs (which `#[sqlx::test]` does not run), so the `DROP TRIGGER` is a no-op there.
-    pub async fn advance_to_steady_state(pool: &sqlx::PgPool) {
-        sqlx::query("DROP TRIGGER IF EXISTS table_schema_freeze_jsonb ON table_schema")
+    pub async fn advance_to_steady_state(pool: &pgdb::PgPool) {
+        pgdb::query("DROP TRIGGER IF EXISTS table_schema_freeze_jsonb ON table_schema")
             .execute(pool)
             .await
             .unwrap();
-        sqlx::query("ALTER TABLE table_schema ALTER COLUMN schema DROP NOT NULL")
+        pgdb::query("ALTER TABLE table_schema ALTER COLUMN schema DROP NOT NULL")
             .execute(pool)
             .await
             .unwrap();
-        sqlx::query("DROP TRIGGER IF EXISTS view_schema_freeze_jsonb ON view_schema")
+        pgdb::query("DROP TRIGGER IF EXISTS view_schema_freeze_jsonb ON view_schema")
             .execute(pool)
             .await
             .unwrap();
-        sqlx::query("ALTER TABLE view_schema ALTER COLUMN schema DROP NOT NULL")
+        pgdb::query("ALTER TABLE view_schema ALTER COLUMN schema DROP NOT NULL")
             .execute(pool)
             .await
             .unwrap();
@@ -1241,8 +1241,8 @@ pub mod test {
         (project_id, warehouse.warehouse_id)
     }
 
-    #[sqlx::test]
-    async fn test_get_warehouse_by_name(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_get_warehouse_by_name(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         // A project of its own: the warehouse caches are shared by every test in the process.
         let project_id = ProjectId::from(uuid::Uuid::new_v4());
@@ -1264,8 +1264,8 @@ pub mod test {
         );
     }
 
-    #[sqlx::test]
-    async fn test_managed_by_locks_spec(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_managed_by_locks_spec(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
 
@@ -1395,8 +1395,8 @@ pub mod test {
         }
     }
 
-    #[sqlx::test]
-    async fn test_list_projects(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_list_projects(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
 
         let project_id_1 = Arc::new(ProjectId::from(uuid::Uuid::new_v4()));
@@ -1450,8 +1450,8 @@ pub mod test {
         assert!(projects.contains(&project_id_1));
     }
 
-    #[sqlx::test]
-    async fn test_list_warehouses(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_list_warehouses(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = ProjectId::from(uuid::Uuid::new_v4());
         let (_, warehouse_id_1) =
@@ -1464,8 +1464,8 @@ pub mod test {
         assert!(warehouses.iter().any(|w| w.warehouse_id == warehouse_id_1));
     }
 
-    #[sqlx::test]
-    async fn test_list_warehouses_active_filter(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_list_warehouses_active_filter(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = ProjectId::from(uuid::Uuid::new_v4());
         let (_, warehouse_id_1) =
@@ -1512,8 +1512,8 @@ pub mod test {
         assert!(warehouses.iter().any(|w| w.warehouse_id == warehouse_id_2));
     }
 
-    #[sqlx::test]
-    async fn test_rename_warehouse(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_rename_warehouse(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = ProjectId::from(uuid::Uuid::new_v4());
         let (_, warehouse_id) =
@@ -1534,8 +1534,8 @@ pub mod test {
         assert_eq!(warehouse.unwrap().name, "new_name");
     }
 
-    #[sqlx::test]
-    async fn test_rename_project(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_rename_project(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = ProjectId::from(uuid::Uuid::new_v4());
         {
@@ -1567,8 +1567,8 @@ pub mod test {
         assert_eq!(project.unwrap().name, "new_name");
     }
 
-    #[sqlx::test]
-    async fn test_same_project_id(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_same_project_id(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = ProjectId::from(uuid::Uuid::new_v4());
         let mut t = PostgresTransaction::begin_write(state.clone())
@@ -1585,8 +1585,8 @@ pub mod test {
         t.commit().await.unwrap();
     }
 
-    #[sqlx::test]
-    async fn test_cannot_drop_protected_warehouse(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_cannot_drop_protected_warehouse(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = ProjectId::from(uuid::Uuid::new_v4());
         let (_, warehouse_id) =
@@ -1622,8 +1622,8 @@ pub mod test {
         trx.commit().await.unwrap();
     }
 
-    #[sqlx::test]
-    async fn test_can_force_drop_protected_warehouse(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_can_force_drop_protected_warehouse(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = ProjectId::from(uuid::Uuid::new_v4());
         let (_, warehouse_id) =
@@ -1645,8 +1645,8 @@ pub mod test {
         trx.commit().await.unwrap();
     }
 
-    #[sqlx::test]
-    async fn test_warehouse_statistics_pagination(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_warehouse_statistics_pagination(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = ProjectId::from(uuid::Uuid::new_v4());
         let (_, warehouse_id) =
@@ -1657,7 +1657,7 @@ pub mod test {
             .unwrap();
 
         for i in 0..10 {
-            sqlx::query!(
+            pgdb::query!(
                 r#"
                 INSERT INTO warehouse_statistics_history (number_of_views, number_of_tables, warehouse_id, timestamp)
                 VALUES ($1, $2, $3, $4)
@@ -1747,8 +1747,8 @@ pub mod test {
     /// The delete reports the secret of the row it removed, so the caller cleans up
     /// the right credential. Sourced from the DELETE's own RETURNING rather than a
     /// prior read, which a concurrent credential rotation could invalidate.
-    #[sqlx::test]
-    async fn test_delete_warehouse_reports_the_deleted_rows_secret(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_delete_warehouse_reports_the_deleted_rows_secret(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = ProjectId::from(uuid::Uuid::new_v4());
         let (_, without_secret) =
@@ -1799,8 +1799,8 @@ pub mod test {
 
     /// Every warehouse write records the cache keys it changes: the warehouse, the name it
     /// had, and the storage secret it replaced or removed.
-    #[sqlx::test]
-    async fn warehouse_writes_record_their_cache_keys(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn warehouse_writes_record_their_cache_keys(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = ProjectId::from(uuid::Uuid::new_v4());
         let (_, warehouse_id) =
@@ -1945,8 +1945,8 @@ pub mod test {
 
     /// Committing a write evicts the changed warehouse from this instance's cache; a rollback
     /// records nothing and keeps the cached entry.
-    #[sqlx::test]
-    async fn committed_writes_evict_locally_and_rolled_back_writes_do_not(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn committed_writes_evict_locally_and_rolled_back_writes_do_not(pool: pgdb::PgPool) {
         use lakekeeper::service::warehouse_cache::WAREHOUSE_CACHE;
 
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
@@ -1997,15 +1997,15 @@ pub mod test {
 
     /// A commit that fails also evicts the written warehouse locally: whether the change
     /// landed is unknown, and an eviction only costs a reload.
-    #[sqlx::test]
-    async fn a_failed_commit_still_evicts_locally(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn a_failed_commit_still_evicts_locally(pool: pgdb::PgPool) {
         use lakekeeper::service::warehouse_cache::WAREHOUSE_CACHE;
 
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = ProjectId::from(uuid::Uuid::new_v4());
         let (_, warehouse_id) =
             initialize_warehouse(state.clone(), None, Some(&project_id), None, true).await;
-        sqlx::raw_sql(
+        pgdb::raw_sql(
             r"
             CREATE FUNCTION test_refuse_commit() RETURNS trigger LANGUAGE plpgsql AS $$
             BEGIN
@@ -2049,8 +2049,8 @@ pub mod test {
 
     /// A task committed after the unfinished-task check, while the DELETE waits for the
     /// warehouse row, fails the DELETE on `task_warehouse_id_fk`.
-    #[sqlx::test]
-    async fn test_delete_warehouse_with_concurrently_inserted_task(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_delete_warehouse_with_concurrently_inserted_task(pool: pgdb::PgPool) {
         use lakekeeper::service::tasks::{
             ScheduleTaskMetadata, TaskEntity, TaskInput, TaskQueueName, WarehouseTaskEntityId,
         };
@@ -2113,13 +2113,13 @@ pub mod test {
 
     /// A transaction that sets `protected` while the delete waits for the warehouse row makes
     /// the delete see the protection; the warehouse is kept and the caller gets a 409.
-    #[sqlx::test]
-    async fn test_delete_warehouse_protected_concurrently(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_delete_warehouse_protected_concurrently(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
 
         let mut protector = pool.begin().await.unwrap();
-        sqlx::query("UPDATE warehouse SET protected = true WHERE warehouse_id = $1")
+        pgdb::query("UPDATE warehouse SET protected = true WHERE warehouse_id = $1")
             .bind(*warehouse_id)
             .execute(&mut *protector)
             .await
@@ -2146,7 +2146,7 @@ pub mod test {
         };
         assert_eq!(ErrorModel::from(err).code, StatusCode::CONFLICT.as_u16());
         let protected: Vec<bool> =
-            sqlx::query_scalar("SELECT protected FROM warehouse WHERE warehouse_id = $1")
+            pgdb::query_scalar("SELECT protected FROM warehouse WHERE warehouse_id = $1")
                 .bind(*warehouse_id)
                 .fetch_all(&pool)
                 .await
@@ -2156,10 +2156,10 @@ pub mod test {
 
     /// Returns once a session of this test's database waits for a lock.
     #[cfg(test)]
-    pub(crate) async fn wait_for_a_lock_wait(pool: &sqlx::PgPool) {
+    pub(crate) async fn wait_for_a_lock_wait(pool: &pgdb::PgPool) {
         let waiting = async {
             loop {
-                let waiting: i64 = sqlx::query_scalar(
+                let waiting: i64 = pgdb::query_scalar(
                     "SELECT count(*) FROM pg_stat_activity \
                      WHERE datname = current_database() AND wait_event_type = 'Lock'",
                 )
@@ -2179,8 +2179,8 @@ pub mod test {
 
     /// Schedules are deleted before the project row is locked, so a materializer that holds a
     /// schedule row and then inserts its task finishes without deadlocking.
-    #[sqlx::test]
-    async fn test_delete_project_deletes_schedules_before_locking_the_project(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_delete_project_deletes_schedules_before_locking_the_project(pool: pgdb::PgPool) {
         use lakekeeper::service::{
             CatalogTaskOps as _,
             tasks::{
@@ -2210,7 +2210,7 @@ pub mod test {
 
         // The materializer locks the schedule row until it commits.
         let mut materializer = pool.begin().await.unwrap();
-        sqlx::query("SELECT 1 FROM task_schedule WHERE schedule_id = $1 FOR UPDATE")
+        pgdb::query("SELECT 1 FROM task_schedule WHERE schedule_id = $1 FOR UPDATE")
             .bind(*schedule.schedule_id)
             .execute(&mut *materializer)
             .await
@@ -2248,7 +2248,7 @@ pub mod test {
         materializer.commit().await.unwrap();
 
         delete.await.unwrap();
-        let left: (i64, i64) = sqlx::query_as(
+        let left: (i64, i64) = pgdb::query_as(
             "SELECT (SELECT count(*) FROM task WHERE project_id = $1), \
                     (SELECT count(*) FROM task_schedule WHERE project_id = $1)",
         )
@@ -2259,8 +2259,8 @@ pub mod test {
         assert_eq!(left, (0, 0));
     }
 
-    #[sqlx::test]
-    async fn test_delete_warehouse_with_namespace_is_not_empty(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_delete_warehouse_with_namespace_is_not_empty(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let (_, warehouse_id) = initialize_warehouse(state.clone(), None, None, None, true).await;
         crate::namespace::tests::initialize_namespace(
@@ -2285,8 +2285,8 @@ pub mod test {
         );
     }
 
-    #[sqlx::test]
-    async fn test_delete_non_existing_warehouse(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_delete_non_existing_warehouse(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let project_id = ProjectId::from(uuid::Uuid::new_v4());
         let (_, warehouse_id) =
@@ -2316,8 +2316,8 @@ pub mod test {
 
     // ── create_roles `OnRoleConflict::UpdateMetadata` semantics ────────────
 
-    #[sqlx::test]
-    async fn test_create_roles_update_metadata_is_noop_when_unchanged(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_create_roles_update_metadata_is_noop_when_unchanged(pool: pgdb::PgPool) {
         // The IS DISTINCT FROM guard in the ON CONFLICT clause must keep
         // re-runs with identical values from bumping `version` (which the
         // `set_updated_at_and_increment_version` trigger would otherwise
@@ -2395,8 +2395,8 @@ pub mod test {
         );
     }
 
-    #[sqlx::test]
-    async fn test_create_roles_update_metadata_refreshes_existing_row(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_create_roles_update_metadata_refreshes_existing_row(pool: pgdb::PgPool) {
         // Locks in `OnRoleConflict::UpdateMetadata`: re-running create_roles
         // with the same `(project, provider, source_id)` but a new
         // name/description must update the existing row in place,
@@ -2475,7 +2475,7 @@ pub mod test {
     /// Lookup helper used by upsert tests — fetches the single system role
     /// row identified by `(provider_id = "system", source_id)`.
     async fn fetch_system_role(
-        pool: &sqlx::PgPool,
+        pool: &pgdb::PgPool,
         project_id: &ProjectId,
         source: &lakekeeper::service::RoleSourceId,
     ) -> std::sync::Arc<lakekeeper::service::Role> {

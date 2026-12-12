@@ -22,7 +22,7 @@ pub(crate) async fn set_tabular_protected(
     warehouse_id: WarehouseId,
     tabular_id: TabularId,
     protected: bool,
-    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    transaction: &mut pgdb::Transaction<'_, pgdb::Postgres>,
 ) -> Result<ViewOrTableInfo, SetTabularProtectionError> {
     tracing::debug!(
         "Setting tabular protection for {} ({}) to {}",
@@ -32,7 +32,7 @@ pub(crate) async fn set_tabular_protected(
     );
     let tabular_type = TabularType::from(tabular_id);
 
-    let row = sqlx::query_as!(
+    let row = pgdb::query_as!(
         TabularRowWithProperties,
         r#"
         WITH selected_tabular AS (
@@ -114,7 +114,7 @@ pub(crate) async fn set_tabular_protected(
     .fetch_one(&mut **transaction)
     .await
     .map_err(|e| {
-        if let sqlx::Error::RowNotFound = e {
+        if let pgdb::Error::RowNotFound = e {
             SetTabularProtectionError::from(TabularNotFound::new(warehouse_id, tabular_id))
         } else {
             e.into_catalog_backend_error().into()

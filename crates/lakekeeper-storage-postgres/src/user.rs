@@ -17,7 +17,7 @@ use lakekeeper::{
 use super::dbutils::DBErrorHandler;
 use crate::pagination::{PaginateToken, V1PaginateToken};
 
-#[derive(sqlx::Type, Debug, Clone, Copy)]
+#[derive(pgdb::Type, Debug, Clone, Copy)]
 #[sqlx(rename_all = "kebab-case", type_name = "user_last_updated_with")]
 pub(super) enum DbUserLastUpdatedWith {
     CreateEndpoint,
@@ -26,7 +26,7 @@ pub(super) enum DbUserLastUpdatedWith {
     RoleProvider,
 }
 
-#[derive(sqlx::Type, Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(pgdb::Type, Debug, Clone, Copy, PartialEq, Eq)]
 #[sqlx(rename_all = "kebab-case", type_name = "user_type")]
 pub(super) enum DbUserType {
     Application,
@@ -70,7 +70,7 @@ fn display_user_name(id: &str, name: Option<String>) -> String {
     name.unwrap_or_else(|| format!("Nameless User with id {id}"))
 }
 
-#[derive(sqlx::FromRow, Debug)]
+#[derive(pgdb::FromRow, Debug)]
 pub(super) struct UserRow {
     pub(super) id: String,
     pub(super) name: Option<String>,
@@ -131,9 +131,9 @@ pub(super) fn user_write(
 /// transaction that wrote them, so the read sees the write.
 pub(super) async fn user_rows(
     ids: &[String],
-    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-) -> std::result::Result<HashMap<String, (UserRow, bool)>, sqlx::Error> {
-    Ok(sqlx::query!(
+    transaction: &mut pgdb::Transaction<'_, pgdb::Postgres>,
+) -> std::result::Result<HashMap<String, (UserRow, bool)>, pgdb::Error> {
+    Ok(pgdb::query!(
         r#"
         SELECT
             id,
@@ -213,7 +213,7 @@ impl TryFrom<UserRow> for User {
     }
 }
 
-pub(crate) async fn list_users<'e, 'c: 'e, E: sqlx::Executor<'c, Database = sqlx::Postgres>>(
+pub(crate) async fn list_users<'e, 'c: 'e, E: pgdb::Executor<'c, Database = pgdb::Postgres>>(
     filter_user_id: Option<Vec<UserId>>,
     filter_name: Option<String>,
     PaginationQuery {
@@ -245,7 +245,7 @@ pub(crate) async fn list_users<'e, 'c: 'e, E: sqlx::Executor<'c, Database = sqlx
     // key — matching it would leak the presentation string into this query (and its
     // index) and couple them to the placeholder wording.
     // The trailing `(u.created_at, u.id)` predicate is the keyset pagination cursor.
-    let users: Vec<User> = sqlx::query_as!(
+    let users: Vec<User> = pgdb::query_as!(
         UserRow,
         r#"
         SELECT
@@ -316,14 +316,14 @@ pub(crate) async fn list_users<'e, 'c: 'e, E: sqlx::Executor<'c, Database = sqlx
 /// while this waited.
 pub(crate) async fn delete_user(
     id: UserId,
-    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    transaction: &mut pgdb::Transaction<'_, pgdb::Postgres>,
 ) -> Result<Option<DeletedUser>> {
     let id = id.to_string();
-    let map_err = |e: sqlx::Error| e.into_error_model("Error deleting user".to_string());
+    let map_err = |e: pgdb::Error| e.into_error_model("Error deleting user".to_string());
 
     // Also the row as it is before the delete scrubs its name and email: the identity
     // the user lifecycle event reports.
-    let before = sqlx::query_as!(
+    let before = pgdb::query_as!(
         UserRow,
         r#"
         SELECT
@@ -344,7 +344,7 @@ pub(crate) async fn delete_user(
     .await
     .map_err(map_err)?;
 
-    let deleted_user = sqlx::query_scalar!(
+    let deleted_user = pgdb::query_scalar!(
         r#"
         UPDATE users
         SET deleted_at = now(),
@@ -359,7 +359,7 @@ pub(crate) async fn delete_user(
     .await
     .map_err(map_err)?;
 
-    let affected_roles = sqlx::query_scalar!(
+    let affected_roles = pgdb::query_scalar!(
         r#"DELETE FROM role_assignment WHERE user_id = $1 RETURNING role_id"#,
         id,
     )
@@ -367,7 +367,7 @@ pub(crate) async fn delete_user(
     .await
     .map_err(map_err)?;
 
-    sqlx::query!(r#"DELETE FROM role_assignment_sync WHERE user_id = $1"#, id)
+    pgdb::query!(r#"DELETE FROM role_assignment_sync WHERE user_id = $1"#, id)
         .execute(&mut **transaction)
         .await
         .map_err(map_err)?;
@@ -394,14 +394,14 @@ pub(crate) async fn create_or_update_user(
     last_updated_with: UserLastUpdatedWith,
     user_type: UserType,
     mode: UserUpsertMode,
-    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    transaction: &mut pgdb::Transaction<'_, pgdb::Postgres>,
 ) -> Result<CreateOrUpdateUserResponse> {
     let db_last_updated_with: DbUserLastUpdatedWith = last_updated_with.into();
     let backfill_only = matches!(mode, UserUpsertMode::BackfillUnnamedStub);
     let map_err =
-        |e: sqlx::Error| e.into_error_model("Error creating or updating user".to_string());
+        |e: pgdb::Error| e.into_error_model("Error creating or updating user".to_string());
 
-    let before = sqlx::query!(
+    let before = pgdb::query!(
         r#"
         SELECT
             id,
@@ -446,7 +446,7 @@ pub(crate) async fn create_or_update_user(
     // `fetch_one` holds).
     //
     // query_as doesn't respect FromRow: https://github.com/launchbadge/sqlx/issues/2584
-    let user = sqlx::query!(
+    let user = pgdb::query!(
         r#"
         WITH upserted AS (
             INSERT INTO users (id, name, email, last_updated_with, user_type)
@@ -525,7 +525,7 @@ pub(crate) async fn create_or_update_user(
     })
 }
 
-pub(crate) async fn search_user<'e, 'c: 'e, E: sqlx::Executor<'c, Database = sqlx::Postgres>>(
+pub(crate) async fn search_user<'e, 'c: 'e, E: pgdb::Executor<'c, Database = pgdb::Postgres>>(
     search_term: &str,
     connection: E,
 ) -> Result<SearchUserResponse> {
@@ -533,7 +533,7 @@ pub(crate) async fn search_user<'e, 'c: 'e, E: sqlx::Executor<'c, Database = sql
     // lets it use the `users_name_email_coalesce_gist_idx` GiST index instead of
     // scanning + sorting every row (a leading `CASE` in the ORDER BY defeats KNN). The
     // exact-id match is unioned in so it still ranks first.
-    let users = sqlx::query!(
+    let users = pgdb::query!(
         r#"
         SELECT id AS "id!", name, email, user_type AS "user_type!: DbUserType"
         FROM (
@@ -602,8 +602,8 @@ mod test {
         result
     }
 
-    #[sqlx::test]
-    async fn test_create_or_update_user(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_create_or_update_user(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
 
         let user_id = UserId::new_unchecked("oidc", "test_user_1");
@@ -671,8 +671,8 @@ mod test {
 
     /// What a write reports is what the user lifecycle events fire on: created,
     /// updated with the previous row, or unchanged when only `last_updated_with` moved.
-    #[sqlx::test]
-    async fn create_or_update_user_reports_what_the_write_did(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn create_or_update_user_reports_what_the_write_did(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let user_id = UserId::new_unchecked("oidc", "lifecycle");
         let upsert = |name: &'static str, email: Option<&'static str>, with| {
@@ -730,8 +730,8 @@ mod test {
 
     /// The delete reports the row as it was, before it scrubbed the name and email.
     /// Creating the user again reads as an update of the deleted row.
-    #[sqlx::test]
-    async fn delete_user_reports_the_row_before_the_delete(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn delete_user_reports_the_row_before_the_delete(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let user_id = UserId::new_unchecked("oidc", "deleted");
         create_or_update_user_committed(
@@ -768,8 +768,8 @@ mod test {
     }
 
     /// The first-login backfill leaves a named row alone, and says so.
-    #[sqlx::test]
-    async fn a_skipped_backfill_is_unchanged(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn a_skipped_backfill_is_unchanged(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let user_id = UserId::new_unchecked("oidc", "named");
         create_or_update_user_committed(
@@ -795,8 +795,8 @@ mod test {
         assert!(matches!(&backfill, CreateOrUpdateUserResponse::Unchanged(u) if u.name == "Carol"));
     }
 
-    #[sqlx::test]
-    async fn test_search_user(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_search_user(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
 
         let user_id = UserId::new_unchecked("kubernetes", "test_user_1");
@@ -843,8 +843,8 @@ mod test {
         );
     }
 
-    #[sqlx::test]
-    async fn test_delete_user(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_delete_user(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
 
         let user_id = UserId::new_unchecked("oidc", "test_user_1");
@@ -888,8 +888,8 @@ mod test {
     /// matching the tombstone row and resetting its `deleted_at`. A `None` return
     /// means the `deleted_at IS NULL` guard matched zero rows, so the original
     /// tombstone is left untouched.
-    #[sqlx::test]
-    async fn test_delete_user_already_deleted_is_noop(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_delete_user_already_deleted_is_noop(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         let user_id = UserId::new_unchecked("oidc", "test_user_1");
 
@@ -913,8 +913,8 @@ mod test {
         assert!(second.is_none());
     }
 
-    #[sqlx::test]
-    async fn test_paginate_user(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_paginate_user(pool: pgdb::PgPool) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
         for i in 0..10 {
             let user_id = UserId::new_unchecked("oidc", &format!("test_user_{i}"));

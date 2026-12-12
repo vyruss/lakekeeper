@@ -15,7 +15,7 @@ use lakekeeper::{
     },
 };
 use lakekeeper_io::Location;
-use sqlx::{FromRow, Postgres, Row, Transaction, postgres::PgRow};
+use pgdb::{FromRow, Postgres, Row, Transaction, postgres::PgRow};
 
 use crate::{
     dbutils::DBErrorHandler,
@@ -210,7 +210,7 @@ async fn lock_tables_for_commit(
         .iter()
         .map(|t| t.new_metadata.uuid())
         .collect::<Vec<_>>();
-    let current_locations = sqlx::query!(
+    let current_locations = pgdb::query!(
         r#"
         SELECT tabular_id, metadata_location
         FROM tabular
@@ -265,9 +265,9 @@ struct CommitVerificationData {
 #[allow(clippy::too_many_lines)]
 fn build_table_and_tabular_update_queries(
     location_metadata_pairs: Vec<TableMetadataTransition>,
-) -> Result<(sqlx::QueryBuilder<Postgres>, sqlx::QueryBuilder<Postgres>), ConversionError> {
+) -> Result<(pgdb::QueryBuilder<Postgres>, pgdb::QueryBuilder<Postgres>), ConversionError> {
     let n_commits = location_metadata_pairs.len();
-    let mut query_builder_table = sqlx::QueryBuilder::new(
+    let mut query_builder_table = pgdb::QueryBuilder::new(
         r#"
         UPDATE "table" as t
         SET table_format_version = c."table_format_version",
@@ -280,7 +280,7 @@ fn build_table_and_tabular_update_queries(
         "#,
     );
 
-    let mut query_builder_tabular = sqlx::QueryBuilder::new(
+    let mut query_builder_tabular = pgdb::QueryBuilder::new(
         r#"
         WITH updated AS (
             UPDATE "tabular" as t
@@ -781,7 +781,7 @@ mod tests {
         ))
     }
 
-    async fn setup_table(pool: sqlx::PgPool) -> (TableInfo, TableMetadata) {
+    async fn setup_table(pool: pgdb::PgPool) -> (TableInfo, TableMetadata) {
         let metadata_location =
             Location::from_str("s3://bucket/test/location/metadata/metadata1.json").unwrap();
         let (table_info, metadata) = create_test_table(pool, Some(&metadata_location)).await;
@@ -791,7 +791,7 @@ mod tests {
 
     /// Creates a table at `metadata_location`, or a staged table without one.
     async fn create_test_table(
-        pool: sqlx::PgPool,
+        pool: pgdb::PgPool,
         metadata_location: Option<&Location>,
     ) -> (TableInfo, TableMetadata) {
         let state = CatalogState::from_pools(pool.clone(), pool.clone());
@@ -842,8 +842,8 @@ mod tests {
             .build()
     }
 
-    #[sqlx::test]
-    async fn test_commit_returns_updated_table_info(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_commit_returns_updated_table_info(pool: pgdb::PgPool) {
         let (previous_table_info, previous_metadata) = setup_table(pool.clone()).await;
         let previous_metadata_location = previous_table_info.metadata_location.clone().unwrap();
         let warehouse_id = previous_table_info.warehouse_id;
@@ -919,8 +919,8 @@ mod tests {
     /// Previously, `set_table_properties` early-returned when the new property
     /// map was empty, so the DELETE from `table_properties` never ran and the
     /// stale row resurfaced on the next load.
-    #[sqlx::test]
-    async fn test_remove_last_property_persists_after_reload(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_remove_last_property_persists_after_reload(pool: pgdb::PgPool) {
         let (previous_table_info, previous_metadata) = setup_table(pool.clone()).await;
         let warehouse_id = previous_table_info.warehouse_id;
         let table_id = TableId::from(previous_metadata.uuid());
@@ -1029,8 +1029,8 @@ mod tests {
 
     /// Removing the last ref (`main`) must persist after reload: the table keeps its
     /// snapshot but has no refs and no current snapshot.
-    #[sqlx::test]
-    async fn test_remove_last_ref_persists_after_reload(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_remove_last_ref_persists_after_reload(pool: pgdb::PgPool) {
         let (previous_table_info, previous_metadata) = setup_table(pool.clone()).await;
         let warehouse_id = previous_table_info.warehouse_id;
         let table_id = TableId::from(previous_metadata.uuid());
@@ -1113,11 +1113,11 @@ mod tests {
     /// `xmin` of each `table_refs` row of a table, by ref name. Every `UPDATE` writes a new
     /// row version with a new `xmin`, even if the values did not change.
     async fn table_ref_xmins(
-        pool: &sqlx::PgPool,
+        pool: &pgdb::PgPool,
         warehouse_id: WarehouseId,
         table_id: TableId,
     ) -> HashMap<String, String> {
-        sqlx::query_as::<_, (String, String)>(
+        pgdb::query_as::<_, (String, String)>(
             "SELECT table_ref_name, xmin::text FROM table_refs
              WHERE warehouse_id = $1 AND table_id = $2",
         )
@@ -1131,8 +1131,8 @@ mod tests {
     }
 
     /// A commit that moves one ref must not rewrite the rows of refs that did not change.
-    #[sqlx::test]
-    async fn test_commit_rewrites_only_changed_refs(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_commit_rewrites_only_changed_refs(pool: pgdb::PgPool) {
         let (previous_table_info, previous_metadata) = setup_table(pool.clone()).await;
         let warehouse_id = previous_table_info.warehouse_id;
         let table_id = TableId::from(previous_metadata.uuid());
@@ -1278,8 +1278,8 @@ mod tests {
     /// Concurrent commits to one table that change properties each rewrite the table's
     /// full property set. Exactly one wins; the others must fail with the retryable
     /// `ConcurrentUpdateError`, never deadlock on the property rows.
-    #[sqlx::test]
-    async fn test_concurrent_property_commits_do_not_deadlock(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_concurrent_property_commits_do_not_deadlock(pool: pgdb::PgPool) {
         const WRITERS: usize = 8;
         let (table_info, metadata) = setup_table(pool.clone()).await;
         let warehouse_id = table_info.warehouse_id;
@@ -1360,8 +1360,8 @@ mod tests {
     /// A commit built on metadata another commit has replaced fails with the retryable
     /// `ConcurrentUpdateError` before it writes anything, so its writes cannot collide
     /// with the winner's: here both commits add schema 1.
-    #[sqlx::test]
-    async fn test_stale_commit_fails_with_concurrent_update_error(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_stale_commit_fails_with_concurrent_update_error(pool: pgdb::PgPool) {
         let (table_info, metadata) = setup_table(pool.clone()).await;
         let warehouse_id = table_info.warehouse_id;
         let location = table_info.metadata_location.clone().unwrap();
@@ -1392,8 +1392,8 @@ mod tests {
 
     /// A commit to a table dropped after the commit was built fails with `TabularNotFound`,
     /// not with the retryable `ConcurrentUpdateError`.
-    #[sqlx::test]
-    async fn test_commit_to_dropped_table_fails_with_not_found(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_commit_to_dropped_table_fails_with_not_found(pool: pgdb::PgPool) {
         let (table_info, metadata) = setup_table(pool.clone()).await;
         let commit = commit_on(
             &metadata,
@@ -1426,8 +1426,8 @@ mod tests {
 
     /// A commit to a table soft-dropped after the commit was built fails with
     /// `TabularNotFound`, although a soft drop keeps the metadata location.
-    #[sqlx::test]
-    async fn test_commit_to_soft_dropped_table_fails_with_not_found(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_commit_to_soft_dropped_table_fails_with_not_found(pool: pgdb::PgPool) {
         let (table_info, metadata) = setup_table(pool.clone()).await;
         let commit = commit_on(
             &metadata,
@@ -1460,8 +1460,8 @@ mod tests {
 
     /// The first commit to a staged table, which has no metadata location yet, succeeds;
     /// a second commit built on the staged table fails with `ConcurrentUpdateError`.
-    #[sqlx::test]
-    async fn test_staged_table_accepts_one_first_commit(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn test_staged_table_accepts_one_first_commit(pool: pgdb::PgPool) {
         let (table_info, metadata) = create_test_table(pool.clone(), None).await;
         let warehouse_id = table_info.warehouse_id;
         let first = commit_on(&metadata, None, "metadata1.json", set_property);
@@ -1485,7 +1485,7 @@ mod tests {
 
     /// Commits `commit` and returns what the table then loads.
     async fn commit_and_load(
-        pool: &sqlx::PgPool,
+        pool: &pgdb::PgPool,
         warehouse_id: WarehouseId,
         commit: TableCommit,
     ) -> TableMetadata {
@@ -1536,8 +1536,8 @@ mod tests {
 
     /// Statistics set for a snapshot that already has statistics take their place, as when an
     /// engine computes the statistics of a snapshot again.
-    #[sqlx::test]
-    async fn statistics_set_again_for_a_snapshot_load_the_new_files(pool: sqlx::PgPool) {
+    #[pgdb::test]
+    async fn statistics_set_again_for_a_snapshot_load_the_new_files(pool: pgdb::PgPool) {
         let (table, metadata) = setup_table(pool.clone()).await;
         let first = commit_on(
             &metadata,

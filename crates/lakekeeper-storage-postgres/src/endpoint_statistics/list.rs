@@ -16,7 +16,7 @@ use lakekeeper::{
     service::ArcProjectId,
     utils::time_conversion::iso_8601_duration_to_chrono,
 };
-use sqlx::PgPool;
+use pgdb::PgPool;
 use uuid::Uuid;
 
 use crate::{
@@ -49,7 +49,7 @@ pub(crate) async fn list_statistics(
         "Listing stats for project: '{project:?}', warehouse_id: '{warehouse_id:?}', returning full stats: '{get_all}', unmapped only: '{unmapped}', interval: {interval:?}, start: {from:?}, end: {until:?}",
     );
 
-    let row = sqlx::query!(
+    let row = pgdb::query!(
         r#"
         SELECT es.timestamp,
                array_agg(es.matched_path) as "matched_path!: Vec<String>",
