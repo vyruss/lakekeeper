@@ -807,20 +807,24 @@ fn validate_applied_migrations(
 mod tests {
     use std::collections::HashSet;
 
-    use pgdb::{
-        AssertSqlSafe, PgPool,
-        postgres::{PgConnectOptions, PgPoolOptions},
-    };
+    #[cfg(not(lakekeeper_spi))]
+    use pgdb::postgres::{PgConnectOptions, PgPoolOptions};
+    use pgdb::{AssertSqlSafe, PgPool};
     use uuid::Uuid;
 
+    #[cfg(not(lakekeeper_spi))]
+    use super::migrate_in_schema;
     use super::{
         ExtensionMigrations, MigrationState, check_migration_status,
-        check_migration_status_in_schema, migrate, migrate_core_only, migrate_in_schema,
+        check_migration_status_in_schema, migrate, migrate_core_only,
     };
-    use crate::{config::PgSchema, with_search_path};
+    use crate::config::PgSchema;
+    #[cfg(not(lakekeeper_spi))]
+    use crate::with_search_path;
 
     /// Extensions the core migrations install. Pre-created in `public` by tests
     /// that must not have them land inside the Lakekeeper schema.
+    #[cfg(not(lakekeeper_spi))]
     const REQUIRED_EXTENSIONS: [&str; 5] = [
         "uuid-ossp",
         "pgcrypto",
@@ -829,6 +833,7 @@ mod tests {
         "btree_gist",
     ];
 
+    #[cfg(not(lakekeeper_spi))]
     async fn create_extensions_in_public(admin_pool: &PgPool) {
         for ext in REQUIRED_EXTENSIONS {
             pgdb::query(AssertSqlSafe(format!(
@@ -858,6 +863,7 @@ mod tests {
 
     /// Pool against the same database as `admin_pool`, with the `search_path`
     /// hook installed when `schema` is given.
+    #[cfg(not(lakekeeper_spi))]
     async fn app_pool(admin_pool: &PgPool, schema: Option<&PgSchema>) -> PgPool {
         let opts = (*admin_pool.connect_options()).clone();
         with_search_path(PgPoolOptions::new().max_connections(2), schema)
@@ -866,6 +872,7 @@ mod tests {
             .unwrap()
     }
 
+    #[cfg(not(lakekeeper_spi))]
     async fn table_exists_in_schema(pool: &PgPool, schema: &str, name: &str) -> bool {
         pgdb::query_scalar::<_, bool>(
             "SELECT EXISTS (SELECT 1 FROM information_schema.tables \
@@ -879,6 +886,7 @@ mod tests {
     }
 
     /// The schema is created when absent and the role may create it.
+    #[cfg(not(lakekeeper_spi))]
     #[pgdb::test(migrations = false)]
     async fn test_migrate_creates_missing_schema(admin_pool: PgPool) {
         create_extensions_in_public(&admin_pool).await;
@@ -909,6 +917,7 @@ mod tests {
     /// never issued when the schema already exists, which matters because
     /// `CREATE SCHEMA IF NOT EXISTS` checks CREATE on the database before its
     /// short-circuit and would fail for this role.
+    #[cfg(not(lakekeeper_spi))]
     #[pgdb::test(migrations = false)]
     async fn test_migrate_into_existing_schema_without_create_on_database(admin_pool: PgPool) {
         let suffix = Uuid::new_v4().simple().to_string();
@@ -986,6 +995,7 @@ mod tests {
 
     /// A pooler that strips the session `SET` must abort the migration rather
     /// than silently populate `public`.
+    #[cfg(not(lakekeeper_spi))]
     #[pgdb::test(migrations = false)]
     async fn test_migrate_rejects_when_search_path_not_applied(admin_pool: PgPool) {
         create_extensions_in_public(&admin_pool).await;
@@ -1011,6 +1021,7 @@ mod tests {
         pool.close().await;
     }
 
+    #[cfg(not(lakekeeper_spi))]
     #[pgdb::test(migrations = false)]
     async fn test_migrate_in_schema_is_idempotent(admin_pool: PgPool) {
         create_extensions_in_public(&admin_pool).await;
@@ -1040,6 +1051,7 @@ mod tests {
     /// Two deployments in one database stay independent. Requires the extensions
     /// to live in `public`, which is why multi-schema deployments must
     /// pre-create them.
+    #[cfg(not(lakekeeper_spi))]
     #[pgdb::test(migrations = false)]
     async fn test_two_schemas_coexist_in_one_database(admin_pool: PgPool) {
         create_extensions_in_public(&admin_pool).await;
@@ -1088,6 +1100,7 @@ mod tests {
 
     /// Call `lakekeeper_record_cache_change` through a Lakekeeper pool, as the code and
     /// extension triggers in its sessions do.
+    #[cfg(not(lakekeeper_spi))]
     async fn record_cache_change(pool: &PgPool, key: &str) {
         pgdb::query("SELECT lakekeeper_record_cache_change('extension_domain', ARRAY[$1])")
             .bind(key)
@@ -1097,6 +1110,7 @@ mod tests {
     }
 
     /// The keys `record_cache_change` recorded in `schema`.
+    #[cfg(not(lakekeeper_spi))]
     async fn cache_change_keys_in_schema(admin_pool: &PgPool, schema: &str) -> Vec<Vec<String>> {
         pgdb::query_scalar(AssertSqlSafe(format!(
             r#"SELECT keys FROM "{schema}".cache_change_log WHERE domain = 'extension_domain' ORDER BY id"#
@@ -1107,6 +1121,7 @@ mod tests {
     }
 
     /// Each deployment's record function writes to the change log in its own schema.
+    #[cfg(not(lakekeeper_spi))]
     #[pgdb::test(migrations = false)]
     async fn test_record_cache_change_writes_to_its_own_schema(admin_pool: PgPool) {
         create_extensions_in_public(&admin_pool).await;
@@ -1138,6 +1153,7 @@ mod tests {
 
     /// With `LAKEKEEPER__PG_SCHEMA` unset and the schema chosen by the role's
     /// `search_path` (the pooler setup), the function writes to that schema's log.
+    #[cfg(not(lakekeeper_spi))]
     #[pgdb::test(migrations = false)]
     async fn test_record_cache_change_follows_the_role_search_path(admin_pool: PgPool) {
         create_extensions_in_public(&admin_pool).await;
@@ -1158,6 +1174,7 @@ mod tests {
     }
 
     /// Renaming the schema of a deployment keeps the record function working.
+    #[cfg(not(lakekeeper_spi))]
     #[pgdb::test(migrations = false)]
     async fn test_record_cache_change_survives_a_schema_rename(admin_pool: PgPool) {
         create_extensions_in_public(&admin_pool).await;
@@ -1191,6 +1208,7 @@ mod tests {
     /// The advisory lock is keyed on the database, so concurrent migrations into
     /// different schemas serialize instead of racing on the database-global
     /// `CREATE EXTENSION`.
+    #[cfg(not(lakekeeper_spi))]
     #[pgdb::test(migrations = false)]
     async fn test_concurrent_migrate_into_two_schemas_serializes(admin_pool: PgPool) {
         create_extensions_in_public(&admin_pool).await;
@@ -1248,6 +1266,7 @@ mod tests {
 
     /// A schema reads its own tracker only, even when `public` holds another install
     /// whose tracker the `search_path` would fall back to; upper case is quoted.
+    #[cfg(not(lakekeeper_spi))]
     #[pgdb::test(migrations = false)]
     async fn test_check_migration_status_ignores_tracker_in_public(admin_pool: PgPool) {
         migrate_core_only(&admin_pool)
@@ -1720,6 +1739,7 @@ mod tests {
     /// Regression test for #1519 / #1707: migrations must succeed when run by a
     /// low-privilege role into a non-`public` schema, with the schema selected
     /// via the role's default `search_path`.
+    #[cfg(not(lakekeeper_spi))]
     #[pgdb::test(migrations = false)]
     async fn test_migrate_into_custom_schema_as_low_privilege_user(admin_pool: PgPool) {
         // Unique names so parallel tests don't collide on cluster-global roles.

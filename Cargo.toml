@@ -8,6 +8,7 @@ members = [
     "crates/lakekeeper",
     "crates/lakekeeper-bin",
     "crates/lakekeeper-db",
+    "crates/lakekeeper-db-macros",
     "crates/lakekeeper-events-kafka",
     "crates/lakekeeper-events-nats",
     "crates/lakekeeper-integration-tests",
@@ -171,6 +172,7 @@ serde_norway = "0.9.42"
 serde_urlencoded = "0.7.1"
 serde_with = "^3.4"
 sha1 = "0.10"
+sha2 = "0.10"
 similar = "3.0.0"
 # `all` gates `TcpKeepalive::with_retries`, used by the HTTP accept loop.
 socket2 = { version = "0.6", features = ["all"] }

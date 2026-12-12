@@ -9,5 +9,20 @@ repository = { workspace = true }
 rust-version = { workspace = true }
 license = { workspace = true }
 
-[dependencies]
+# The interface over an engine the embedding program installs, in place of sqlx.
+[target.'cfg(lakekeeper_spi)'.dependencies]
+chrono = { workspace = true }
+inventory = { workspace = true }
+lakekeeper-db-macros = { path = "../lakekeeper-db-macros" }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+uuid = { workspace = true }
+
+[target.'cfg(not(lakekeeper_spi))'.dependencies]
 sqlx = { workspace = true }
+
+[lints.rust]
+# Set by a program that builds the backend into the database server.
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(lakekeeper_spi)'] }

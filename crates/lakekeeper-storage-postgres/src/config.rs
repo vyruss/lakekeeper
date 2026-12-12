@@ -70,6 +70,7 @@ pub enum PgSslMode {
     VerifyFull,
 }
 
+#[cfg(not(lakekeeper_spi))]
 impl From<PgSslMode> for pgdb::postgres::PgSslMode {
     fn from(value: PgSslMode) -> Self {
         match value {

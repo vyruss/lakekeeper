@@ -9,10 +9,6 @@ license = { workspace = true }
 description = "PostgreSQL catalog backend for Lakekeeper"
 keywords = ["iceberg", "rest", "lakekeeper", "postgres"]
 
-[package.metadata.cargo-machete]
-# Referenced only by the code the `pgdb` macros generate, which names `::sqlx`.
-ignored = ["sqlx"]
-
 [lib]
 
 [features]
@@ -51,15 +47,6 @@ metrics = { workspace = true }
 pgdb = { package = "lakekeeper-db", path = "../lakekeeper-db" }
 serde = { workspace = true }
 serde_json = { workspace = true, features = ["preserve_order"] }
-sqlx = { workspace = true, features = [
-    "runtime-tokio",
-    "tls-rustls",
-    "postgres",
-    "uuid",
-    "chrono",
-    "json",
-    "migrate",
-] }
 strum = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
@@ -69,6 +56,26 @@ typed-builder = { workspace = true }
 url = { workspace = true }
 uuid = { workspace = true }
 xxhash-rust = { workspace = true, features = ["xxh3"] }
+
+# The crates the tests use beyond the crate itself, for a program that builds the
+# backend into the database server and compiles the tests with `--cfg lakekeeper_spi_test`.
+[target.'cfg(lakekeeper_spi_test)'.dependencies]
+axum-prometheus = { workspace = true }
+pretty_assertions = { workspace = true }
+similar = { workspace = true }
+tracing-subscriber = { workspace = true }
+tracing-test = { workspace = true }
+
+[target.'cfg(not(lakekeeper_spi))'.dependencies]
+sqlx = { workspace = true, features = [
+    "runtime-tokio",
+    "tls-rustls",
+    "postgres",
+    "uuid",
+    "chrono",
+    "json",
+    "migrate",
+] }
 
 [dev-dependencies]
 axum-prometheus = { workspace = true }
@@ -80,3 +87,7 @@ pretty_assertions = { workspace = true }
 similar = { workspace = true }
 tracing-subscriber = { workspace = true }
 tracing-test = { workspace = true }
+
+[lints.rust]
+# Set by a program that builds the backend into the database server.
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(lakekeeper_spi)'] }

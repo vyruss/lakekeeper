@@ -2695,6 +2695,7 @@ mod tests {
     /// user-assignments cache key lock: no sync waits for that lock with its transaction
     /// open, so DDL queued behind the sync cannot also hold up the load and close a
     /// cycle. The sync's result is cached once the load releases the lock.
+    #[cfg(not(lakekeeper_spi))]
     #[pgdb::test]
     async fn sync_commits_while_a_load_of_the_same_user_holds_the_key_lock(pool: pgdb::PgPool) {
         // A one-connection read pool, held below, parks the load inside the key lock.

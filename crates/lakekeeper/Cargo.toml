@@ -13,9 +13,8 @@ Lakekeeper is a rust-native Apache Iceberg REST Catalog implementation
 
 [package.metadata.cargo-machete]
 # `cloudevents-sdk` imported as `cloudevents`; `k8s-openapi` is a features-only
-# dep that selects the Kubernetes API version for the transitive limes copy. `sqlx` is
-# referenced only by the code the `pgdb` derives generate, which names `::sqlx`.
-ignored = ["cloudevents-sdk", "k8s-openapi", "sqlx"]
+# dep that selects the Kubernetes API version for the transitive limes copy.
+ignored = ["cloudevents-sdk", "k8s-openapi"]
 
 [features]
 all = ["s3-signer", "router", "open-api"]
@@ -89,7 +88,6 @@ serde_norway = { workspace = true, optional = true }
 serde_urlencoded = { workspace = true }
 sha1 = { workspace = true }
 socket2 = { workspace = true, optional = true }
-sqlx = { workspace = true, optional = true, features = ["tls-rustls"] }
 strum = { workspace = true }
 strum_macros = { workspace = true }
 thiserror = { workspace = true }
@@ -117,6 +115,9 @@ uuid = { workspace = true }
 valuable = { workspace = true, features = ["derive"] }
 veil = { workspace = true }
 xxhash-rust = { workspace = true, features = ["xxh3"] }
+
+[target.'cfg(not(lakekeeper_spi))'.dependencies]
+sqlx = { workspace = true, optional = true, features = ["tls-rustls"] }
 
 [dev-dependencies]
 assert-json-diff = { workspace = true }

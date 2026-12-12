@@ -4112,7 +4112,27 @@ dependencies = [
 name = "lakekeeper-db"
 version = "0.15.3"
 dependencies = [
+ "chrono",
+ "inventory",
+ "lakekeeper-db-macros",
+ "serde",
+ "serde_json",
  "sqlx",
+ "thiserror 2.0.18",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "lakekeeper-db-macros"
+version = "0.15.3"
+dependencies = [
+ "heck 0.5.0",
+ "proc-macro2",
+ "quote",
+ "serde_json",
+ "sha2 0.10.9",
+ "syn 2.0.117",
 ]
 
 [[package]]

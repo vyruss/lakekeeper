@@ -5,6 +5,7 @@
 //! backend, [`PostgresAdvisoryLock`] for cross-replica maintenance
 //! coordination, and the migrations runner used at startup.
 
+#[cfg(not(lakekeeper_spi))]
 mod advisory_lock;
 mod bootstrap;
 mod cache_change_log;
@@ -17,6 +18,7 @@ pub(crate) mod idempotency;
 pub mod migrations;
 pub mod namespace;
 mod pagination;
+#[cfg(not(lakekeeper_spi))]
 pub(crate) mod pool_metrics;
 pub mod role;
 pub(crate) mod role_assignment;
@@ -29,9 +31,13 @@ pub mod warehouse;
 
 #[cfg(any(test, feature = "test-utils"))]
 pub mod test_utils;
-use std::{str::FromStr, sync::Arc};
+#[cfg(not(lakekeeper_spi))]
+use std::str::FromStr;
+use std::sync::Arc;
 
+#[cfg(not(lakekeeper_spi))]
 pub use advisory_lock::PostgresAdvisoryLock;
+#[cfg(not(lakekeeper_spi))]
 use anyhow::anyhow;
 use async_trait::async_trait;
 pub use endpoint_statistics::sink::PostgresStatisticsSink;
@@ -42,8 +48,10 @@ use lakekeeper::{
         health::{Health, HealthExt, HealthStatus},
     },
 };
+use pgdb::PgPool;
+#[cfg(not(lakekeeper_spi))]
 use pgdb::{
-    ConnectOptions, PgPool,
+    ConnectOptions,
     postgres::{PgConnectOptions, PgPoolOptions},
 };
 pub use secrets::SecretsState;
@@ -52,11 +60,11 @@ pub use tabular::DeletionKind;
 pub(crate) use test_utils as tests;
 use tokio::sync::RwLock;
 
-use self::{
-    config::{CONFIG, DynAppConfig, PgSchema, PgSslMode},
-    dbutils::{DBErrorHandler, commit_state_unknown},
-};
+#[cfg(not(lakekeeper_spi))]
+use self::config::{CONFIG, DynAppConfig, PgSchema, PgSslMode};
+use self::dbutils::{DBErrorHandler, commit_state_unknown};
 
+#[cfg(not(lakekeeper_spi))]
 /// # Errors
 /// Returns an error if the pool creation fails.
 pub async fn get_reader_pool(pool_opts: PgPoolOptions) -> anyhow::Result<PgPool> {
@@ -67,6 +75,7 @@ pub async fn get_reader_pool(pool_opts: PgPoolOptions) -> anyhow::Result<PgPool>
     Ok(pool)
 }
 
+#[cfg(not(lakekeeper_spi))]
 /// # Errors
 /// Returns an error if the pool cannot be created.
 pub async fn get_writer_pool(pool_opts: PgPoolOptions) -> anyhow::Result<PgPool> {
@@ -93,6 +102,7 @@ impl Transaction<CatalogState> for PostgresTransaction {
 
     async fn begin_write(db_state: CatalogState) -> Result<Self> {
         let transaction = db_state.write_pool().begin().await.map_err(|e| {
+            #[cfg(not(lakekeeper_spi))]
             if crate::pool_metrics::is_pool_timeout(&e) {
                 crate::pool_metrics::record_acquire_timeout("write");
             }
@@ -108,6 +118,7 @@ impl Transaction<CatalogState> for PostgresTransaction {
             .begin_with("BEGIN READ ONLY")
             .await
             .map_err(|e| {
+                #[cfg(not(lakekeeper_spi))]
                 if crate::pool_metrics::is_pool_timeout(&e) {
                     crate::pool_metrics::record_acquire_timeout("read");
                 }
@@ -236,6 +247,7 @@ impl CatalogState {
         self.read_write.write_pool.clone()
     }
 
+    #[cfg(not(lakekeeper_spi))]
     /// Spawn a detached background task that samples both pools' connection
     /// stats into Prometheus gauges every [`pool_metrics::SAMPLE_INTERVAL`].
     ///
@@ -273,6 +285,7 @@ impl<'txn> StateOrTransaction<CatalogState, PostgresTransactionType<'txn>>
     }
 }
 
+#[cfg(not(lakekeeper_spi))]
 /// Install a per-connection `search_path` so Lakekeeper's tables live in
 /// `schema`. `None` installs no hook.
 ///
@@ -303,6 +316,7 @@ pub fn with_search_path(pool_opts: PgPoolOptions, schema: Option<&PgSchema>) -> 
     })
 }
 
+#[cfg(not(lakekeeper_spi))]
 impl DynAppConfig {
     pub fn to_pool_opts(&self) -> PgPoolOptions {
         with_search_path(
@@ -318,12 +332,14 @@ impl DynAppConfig {
     }
 }
 
+#[cfg(not(lakekeeper_spi))]
 #[derive(Debug, Clone, Copy)]
 enum ConnectionType {
     Read,
     Write,
 }
 
+#[cfg(not(lakekeeper_spi))]
 fn build_connect_ops(typ: ConnectionType) -> anyhow::Result<PgConnectOptions> {
     let url = match typ {
         ConnectionType::Read => CONFIG
@@ -385,7 +401,7 @@ fn build_connect_ops(typ: ConnectionType) -> anyhow::Result<PgConnectOptions> {
     Ok(opts)
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(lakekeeper_spi)))]
 mod search_path_tests {
     use pgdb::{AssertSqlSafe, PgPool, postgres::PgPoolOptions};
     use uuid::Uuid;
@@ -456,6 +472,7 @@ mod search_path_tests {
 
 #[cfg(test)]
 mod transaction_tests {
+    #[cfg(not(lakekeeper_spi))]
     use futures::FutureExt;
     use pgdb::AssertSqlSafe;
 
@@ -580,6 +597,7 @@ mod transaction_tests {
 
     /// A request dropped while its `BEGIN` is in flight must not leave the pooled connection
     /// inside a transaction: the next user's statements would silently run in it.
+    #[cfg(not(lakekeeper_spi))]
     #[pgdb::test(migrations = false)]
     async fn cancelled_begin_leaves_no_open_transaction(admin_pool: PgPool) {
         const APPLICATION_NAME: &str = "cancelled-begin-probe";
