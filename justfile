@@ -16,6 +16,9 @@ check-clippy:
     cargo clippy -p lakekeeper --no-default-features --features "sqlx-postgres,s3-signer,router" -- -D warnings
     cargo clippy -p lakekeeper-bin --all-features -- -D warnings
     cargo clippy -p lakekeeper-bin --no-default-features -- -D warnings
+    # The PostgreSQL store built to run inside the database server.
+    RUSTFLAGS="--cfg tracing_unstable --cfg lakekeeper_spi" cargo clippy -p lakekeeper-db -p lakekeeper-storage-postgres -- -D warnings
+    RUSTFLAGS="--cfg tracing_unstable --cfg lakekeeper_spi -D warnings" cargo check -p lakekeeper-storage-postgres --tests --features test-utils
 
 check-cargo-sort:
 	cargo sort -c -w
