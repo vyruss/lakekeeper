@@ -35,6 +35,7 @@ pub use advisory_lock::PostgresAdvisoryLock;
 use anyhow::anyhow;
 use async_trait::async_trait;
 pub use endpoint_statistics::sink::PostgresStatisticsSink;
+pub use idempotency::{cleanup_expired_idempotency_records, disable_inline_cleanup};
 use lakekeeper::{
     api::{ErrorModel, Result},
     service::{
