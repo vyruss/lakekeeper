@@ -1255,7 +1255,7 @@ impl<Q: TaskConfig, D: TaskData, E: TaskExecutionDetails> SpecializedTask<Q, D, 
         resource_demand: TaskResourceDemandRange,
     ) -> crate::api::Result<Option<Self>> {
         task_drain::end_task();
-        let Some(permit) = task_drain::admit_pick() else {
+        let Some(permit) = task_drain::admit_pick().await else {
             return Ok(None);
         };
         let legacy_queue_names = Q::legacy_queue_names();

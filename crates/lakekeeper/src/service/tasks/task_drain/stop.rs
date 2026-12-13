@@ -237,7 +237,7 @@ mod tests {
         tokio::spawn(run_as_worker(Arc::clone(control), async move {
             loop {
                 end_task();
-                let Some(permit) = admit_pick() else {
+                let Some(permit) = admit_pick().await else {
                     tokio::select! {
                         () = cancellation_token.cancelled() => return,
                         () = tokio::time::sleep(Duration::from_secs(1)) => continue,
@@ -412,13 +412,15 @@ mod tests {
         let (pick_tx, pick_rx) = tokio::sync::oneshot::channel::<()>();
         let (ended_tx, mut ended_rx) = tokio::sync::mpsc::unbounded_channel();
         let worker = tokio::spawn(run_as_worker(Arc::clone(&control), async move {
-            let permit = admit_pick().expect("the gate is open before the timer fires");
+            let permit = admit_pick()
+                .await
+                .expect("the gate is open before the timer fires");
             pick_rx.await.unwrap();
             permit.task_picked();
             tokio::time::sleep(Duration::from_secs(40)).await;
             ended_tx.send(()).unwrap();
             end_task();
-            assert!(admit_pick().is_none());
+            assert!(admit_pick().await.is_none());
         }));
         let (drain, _signals, _token) = start_drain(&control, settings(0, Some(10), None));
         tokio::time::sleep(Duration::from_secs(11)).await;
@@ -446,7 +448,7 @@ mod tests {
         let control = ArcTaskRunnerControl::default();
         let (ended_tx, mut ended_rx) = tokio::sync::mpsc::unbounded_channel();
         let worker = tokio::spawn(run_as_worker(Arc::clone(&control), async move {
-            admit_pick().expect("the gate is open").task_picked();
+            admit_pick().await.expect("the gate is open").task_picked();
             let drain = super::super::drain_token();
             tokio::select! {
                 () = drain.cancelled() => ended_tx.send("drained").unwrap(),
@@ -498,7 +500,7 @@ mod tests {
         let control = ArcTaskRunnerControl::default();
         // Like the built-in workers, this one does not watch the token while its task runs.
         let _worker = tokio::spawn(run_as_worker(Arc::clone(&control), async {
-            admit_pick().expect("the gate is open").task_picked();
+            admit_pick().await.expect("the gate is open").task_picked();
             std::future::pending::<()>().await;
         }));
         let (drain, signals, token) = start_drain(&control, settings(600, None, None));
@@ -513,7 +515,7 @@ mod tests {
     async fn a_panicking_worker_ends_its_task() {
         let control = ArcTaskRunnerControl::default();
         let worker = tokio::spawn(run_as_worker(Arc::clone(&control), async {
-            admit_pick().expect("the gate is open").task_picked();
+            admit_pick().await.expect("the gate is open").task_picked();
             panic!("the task panicked");
         }));
         assert!(worker.await.unwrap_err().is_panic());
@@ -527,7 +529,7 @@ mod tests {
         let control = ArcTaskRunnerControl::default();
         let (pick_tx, pick_rx) = tokio::sync::oneshot::channel::<()>();
         let _worker = tokio::spawn(run_as_worker(Arc::clone(&control), async move {
-            let permit = admit_pick().expect("the gate is open");
+            let permit = admit_pick().await.expect("the gate is open");
             pick_rx.await.unwrap();
             // The pick returned no task.
             drop(permit);
@@ -546,7 +548,7 @@ mod tests {
         let control = ArcTaskRunnerControl::default();
         let (panic_tx, panic_rx) = tokio::sync::oneshot::channel::<()>();
         let _worker = tokio::spawn(run_as_worker(Arc::clone(&control), async move {
-            admit_pick().expect("the gate is open").task_picked();
+            admit_pick().await.expect("the gate is open").task_picked();
             panic_rx.await.unwrap();
             panic!("the task panicked");
         }));
@@ -558,9 +560,11 @@ mod tests {
         assert_eq!(drain.await.unwrap(), (StopReason::Signal, 5));
     }
 
-    #[test]
-    fn picks_outside_a_runner_are_not_gated() {
-        let permit = admit_pick().expect("outside a runner the gate is open");
+    #[tokio::test]
+    async fn picks_outside_a_runner_are_not_gated() {
+        let permit = admit_pick()
+            .await
+            .expect("outside a runner the gate is open");
         assert!(permit.control.is_none());
     }
 }

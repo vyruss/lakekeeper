@@ -7,12 +7,15 @@
 use std::{
     cell::Cell,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
 };
 
-use tokio::{sync::Notify, time::Instant};
+use tokio::{
+    sync::{Notify, OwnedMutexGuard},
+    time::Instant,
+};
 
 use crate::CancellationToken;
 
@@ -30,6 +33,10 @@ pub(crate) struct TaskRunnerControl {
     /// Start, each pick that returned a task, and each task end.
     last_activity: Mutex<Instant>,
     changed: Notify,
+    /// Locked by a worker from before its pick until its task ends, with the token that stops
+    /// a worker from waiting for it; see
+    /// [`TaskQueuesRunner::one_task_at_a_time`](super::TaskQueuesRunner::one_task_at_a_time).
+    pub(super) turn: OnceLock<(Arc<tokio::sync::Mutex<()>>, CancellationToken)>,
 }
 
 impl Default for TaskRunnerControl {
@@ -41,6 +48,7 @@ impl Default for TaskRunnerControl {
             running: AtomicUsize::new(0),
             last_activity: Mutex::new(Instant::now()),
             changed: Notify::new(),
+            turn: OnceLock::new(),
         }
     }
 }
@@ -89,6 +97,8 @@ tokio::task_local! {
 struct WorkerSlot {
     control: ArcTaskRunnerControl,
     busy: Cell<bool>,
+    /// The runner's turn, while the worker runs a task.
+    held: Cell<Option<OwnedMutexGuard<()>>>,
 }
 
 impl Drop for WorkerSlot {
@@ -108,23 +118,31 @@ pub(crate) fn run_as_worker<F: Future>(
         WorkerSlot {
             control,
             busy: Cell::new(false),
+            held: Cell::new(None),
         },
         worker,
     )
 }
 
-/// A pick in flight, counted until dropped. Counts nothing outside a runner.
+/// A pick in flight, counted until dropped, with the runner's turn if it has one. Counts
+/// nothing outside a runner.
 pub(crate) struct PickPermit {
     control: Option<ArcTaskRunnerControl>,
+    turn: Option<OwnedMutexGuard<()>>,
 }
 
 impl PickPermit {
-    /// The pick returned a task: the worker runs it until it picks or polls again.
-    pub(crate) fn task_picked(self) {
+    /// The pick returned a task: the worker runs it, and keeps the turn, until it picks or polls
+    /// again.
+    pub(crate) fn task_picked(mut self) {
+        let turn = self.turn.take();
         let Some(control) = &self.control else {
             return;
         };
-        let was_busy = WORKER.try_with(|slot| slot.busy.replace(true));
+        let was_busy = WORKER.try_with(|slot| {
+            slot.held.set(turn);
+            slot.busy.replace(true)
+        });
         debug_assert!(
             was_busy.is_ok(),
             "a counted permit exists only inside a worker"
@@ -150,23 +168,34 @@ pub(crate) fn end_task() {
         if slot.busy.replace(false) {
             slot.control.task_ended();
         }
+        slot.held.take();
     });
 }
 
-/// Called before each pick. Returns `None` if the runner of this worker stopped picking. The
-/// pick is counted before the gate is read, so a drain either sees it or the worker sees the
-/// closed gate.
-pub(crate) fn admit_pick() -> Option<PickPermit> {
-    WORKER
-        .try_with(|slot| {
-            let control = &slot.control;
-            control.in_pick.fetch_add(1, Ordering::SeqCst);
-            let permit = PickPermit {
-                control: Some(Arc::clone(control)),
-            };
-            (!control.stop_picking.load(Ordering::SeqCst)).then_some(permit)
-        })
-        .unwrap_or(Some(PickPermit { control: None }))
+/// Called before each pick. Waits for the runner's turn if it has one, and returns `None` if
+/// the runner is cancelled during the wait or stopped picking. The pick is counted before the
+/// gate is read, so a drain either sees it or the worker sees the closed gate.
+pub(crate) async fn admit_pick() -> Option<PickPermit> {
+    let Ok(control) = WORKER.try_with(|slot| Arc::clone(&slot.control)) else {
+        return Some(PickPermit {
+            control: None,
+            turn: None,
+        });
+    };
+    let turn = match control.turn.get() {
+        Some((turn, cancellation_token)) => Some(
+            cancellation_token
+                .run_until_cancelled(Arc::clone(turn).lock_owned())
+                .await?,
+        ),
+        None => None,
+    };
+    control.in_pick.fetch_add(1, Ordering::SeqCst);
+    let open = !control.stop_picking.load(Ordering::SeqCst);
+    open.then_some(PickPermit {
+        control: Some(control),
+        turn,
+    })
 }
 
 /// Cancelled when the runner of the calling worker starts to drain: a stop signal, the idle time

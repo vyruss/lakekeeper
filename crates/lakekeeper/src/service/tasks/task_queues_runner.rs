@@ -2,6 +2,8 @@ use std::{collections::HashMap, sync::Arc};
 
 use futures::future::BoxFuture;
 
+#[cfg(feature = "router")]
+use crate::service::tasks::task_drain::{DrainSettings, wait_for_stop_and_drain};
 use crate::{
     CancellationToken,
     service::tasks::{
@@ -60,6 +62,38 @@ impl TaskQueuesRunner {
     #[must_use]
     pub(crate) fn with_control(self, control: ArcTaskRunnerControl) -> Self {
         Self { control, ..self }
+    }
+
+    /// Runs one task at a time across the workers of all queues, in turn with the other work
+    /// that locks `turn`: a worker locks `turn` before it picks and holds it while it runs the
+    /// task it picked. A worker that waits for `turn` picks nothing once the runner is
+    /// cancelled. For a process whose tasks share one database session with its other work.
+    #[must_use]
+    pub fn one_task_at_a_time(self, turn: Arc<tokio::sync::Mutex<()>>) -> Self {
+        // A second call keeps the first turn.
+        let _ = self
+            .control
+            .turn
+            .set((turn, self.cancellation_token.clone()));
+        self
+    }
+
+    /// Waits until the workers ran no task for `after`, then stops them from picking and waits
+    /// until no picked task runs. Returns at once when the runner is cancelled. Cancel the
+    /// runner after it returns to stop its workers.
+    #[cfg(feature = "router")]
+    pub fn drain_when_idle(&self, after: std::time::Duration) -> impl Future<Output = ()> + use<> {
+        let (control, cancellation_token) =
+            (Arc::clone(&self.control), self.cancellation_token.clone());
+        async move {
+            let settings = DrainSettings {
+                drain_timeout: std::time::Duration::ZERO,
+                idle_exit_after: Some(after),
+                max_lifetime: None,
+            };
+            let (_no_sender, mut no_signals) = tokio::sync::mpsc::unbounded_channel();
+            wait_for_stop_and_drain(&control, settings, &mut no_signals, &cancellation_token).await;
+        }
     }
 
     fn spawn_worker(
@@ -190,12 +224,21 @@ impl TaskQueuesRunner {
 
 #[cfg(all(test, feature = "router"))]
 mod tests {
-    use std::{sync::LazyLock, time::Duration};
+    use std::{
+        sync::{
+            LazyLock,
+            atomic::{AtomicUsize, Ordering},
+        },
+        time::Duration,
+    };
 
     use axum_prometheus::metrics;
 
     use super::*;
-    use crate::service::tasks::drain_token;
+    use crate::service::tasks::{
+        drain_token,
+        task_drain::{admit_pick, end_task},
+    };
 
     static QUEUE_NAME: LazyLock<TaskQueueName> = LazyLock::new(|| TaskQueueName::new("test"));
     static QUEUE_WITHOUT_WORKERS: LazyLock<TaskQueueName> =
@@ -222,6 +265,130 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(5), runner.run_queue_workers(false))
             .await
             .expect("the worker sees the drain");
+    }
+
+    /// A runner of `workers` workers of `worker_fn`.
+    fn runner(worker_fn: TaskQueueWorkerFn, workers: usize) -> TaskQueuesRunner {
+        TaskQueuesRunner {
+            registered_queues: Arc::new(HashMap::from([(
+                &*QUEUE_NAME,
+                QueueWorkerConfig {
+                    worker_fn,
+                    num_workers: workers,
+                },
+            )])),
+            cancellation_token: CancellationToken::new(),
+            control: ArcTaskRunnerControl::default(),
+        }
+    }
+
+    /// A runner of `workers` workers of `worker_fn` that runs one task at a time.
+    fn one_at_a_time(worker_fn: TaskQueueWorkerFn, workers: usize) -> TaskQueuesRunner {
+        runner(worker_fn, workers).one_task_at_a_time(Arc::default())
+    }
+
+    #[tokio::test]
+    async fn a_runner_that_runs_one_task_at_a_time_never_runs_two() {
+        let running = Arc::new(AtomicUsize::new(0));
+        let most = Arc::new(AtomicUsize::new(0));
+        let (in_worker, most_in_worker) = (Arc::clone(&running), Arc::clone(&most));
+        let worker_fn: TaskQueueWorkerFn = Arc::new(move |_| {
+            let (running, most) = (Arc::clone(&in_worker), Arc::clone(&most_in_worker));
+            Box::pin(async move {
+                for _ in 0..3 {
+                    end_task();
+                    admit_pick().await.expect("the gate is open").task_picked();
+                    most.fetch_max(running.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                    running.fetch_sub(1, Ordering::SeqCst);
+                }
+                end_task();
+            })
+        });
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            one_at_a_time(worker_fn, 3).run_queue_workers(false),
+        )
+        .await
+        .expect("the workers end");
+        assert_eq!(most.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn the_turn_passes_on_when_a_pick_finds_nothing_a_task_ends_or_a_worker_ends() {
+        let worker_fn: TaskQueueWorkerFn = Arc::new(|_| {
+            Box::pin(async {
+                drop(admit_pick().await.expect("the gate is open"));
+                admit_pick().await.expect("the gate is open").task_picked();
+                end_task();
+                admit_pick().await.expect("the gate is open").task_picked();
+            })
+        });
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            one_at_a_time(worker_fn, 2).run_queue_workers(false),
+        )
+        .await
+        .expect("every worker gets the turn");
+    }
+
+    #[tokio::test]
+    async fn a_worker_waits_while_other_work_holds_the_turn_and_picks_nothing_once_cancelled() {
+        let turn = Arc::new(tokio::sync::Mutex::new(()));
+        let other_work = Arc::clone(&turn).lock_owned().await;
+        let picked = Arc::new(AtomicUsize::new(0));
+        let in_worker = Arc::clone(&picked);
+        let worker_fn: TaskQueueWorkerFn = Arc::new(move |_| {
+            let picked = Arc::clone(&in_worker);
+            Box::pin(async move {
+                if let Some(permit) = admit_pick().await {
+                    permit.task_picked();
+                    picked.fetch_add(1, Ordering::SeqCst);
+                }
+            })
+        });
+        let runner = runner(worker_fn, 1).one_task_at_a_time(turn);
+        let cancel = runner.cancellation_token.clone();
+        let workers = tokio::spawn(runner.run_queue_workers(false));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(
+            picked.load(Ordering::SeqCst),
+            0,
+            "no pick while other work holds the turn"
+        );
+        cancel.cancel();
+        tokio::time::timeout(Duration::from_secs(5), workers)
+            .await
+            .expect("the waiting worker ends once the runner is cancelled")
+            .expect("the runner ends");
+        drop(other_work);
+        assert_eq!(picked.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_runner_drains_once_its_workers_ran_no_task_for_the_idle_time() {
+        let worker_fn: TaskQueueWorkerFn = Arc::new(|_| {
+            Box::pin(async {
+                admit_pick().await.expect("the gate is open").task_picked();
+                tokio::time::sleep(Duration::from_secs(90)).await;
+                end_task();
+                drain_token().cancelled().await;
+            })
+        });
+        let runner = runner(worker_fn, 1);
+        let start = tokio::time::Instant::now();
+        let drained = runner.drain_when_idle(Duration::from_secs(60));
+        tokio::time::timeout(
+            Duration::from_secs(600),
+            futures::future::join(runner.run_queue_workers(false), drained),
+        )
+        .await
+        .expect("the runner drains and its worker ends");
+        assert_eq!(
+            start.elapsed(),
+            Duration::from_secs(150),
+            "the task ran 90s, then 60s idle"
+        );
     }
 
     #[tokio::test]
