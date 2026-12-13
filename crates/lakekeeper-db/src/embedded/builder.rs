@@ -7,10 +7,7 @@ use std::{
 
 use super::{
     codec::{Encode, Type},
-    query::{
-        AssertSqlSafe, PgArguments, Query, QueryAs, QueryScalar, SqlSafeStr as _, SqlStr, query_as,
-        query_scalar,
-    },
+    query::{AssertSqlSafe, PgArguments, Query, SqlSafeStr as _, SqlStr},
 };
 
 /// A statement assembled from SQL text and bound values, each bound value
@@ -74,23 +71,5 @@ impl<DB> QueryBuilder<DB> {
     pub fn build(&mut self) -> Query<'_, DB, PgArguments> {
         let (sql, arguments) = self.take();
         Query::with_arguments(sql, arguments)
-    }
-
-    /// The statement assembled, reading its rows into `O`.
-    ///
-    /// # Panics
-    /// If the builder was already built.
-    pub fn build_query_as<O>(&mut self) -> QueryAs<'_, DB, O, PgArguments> {
-        let (sql, arguments) = self.take();
-        query_as::<DB, O>(sql).with_arguments(arguments)
-    }
-
-    /// The statement assembled, reading one value from each row.
-    ///
-    /// # Panics
-    /// If the builder was already built.
-    pub fn build_query_scalar<O>(&mut self) -> QueryScalar<'_, DB, O, PgArguments> {
-        let (sql, arguments) = self.take();
-        query_scalar::<DB, O>(sql).with_arguments(arguments)
     }
 }

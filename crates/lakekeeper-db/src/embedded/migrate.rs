@@ -23,18 +23,6 @@ pub enum MigrationType {
 }
 
 impl MigrationType {
-    /// Whether the migration is one half of a reversible pair.
-    #[must_use]
-    pub fn is_reversible(&self) -> bool {
-        !matches!(self, MigrationType::Simple)
-    }
-
-    /// Whether the migration applies a change.
-    #[must_use]
-    pub fn is_up_migration(&self) -> bool {
-        !matches!(self, MigrationType::ReversibleDown)
-    }
-
     /// Whether the migration reverts a change.
     #[must_use]
     pub fn is_down_migration(&self) -> bool {

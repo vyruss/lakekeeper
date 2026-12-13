@@ -449,13 +449,6 @@ impl RawSql {
     }
 }
 
-impl<DB, O> QueryAs<'_, DB, O, PgArguments> {
-    pub(crate) fn with_arguments(mut self, arguments: PgArguments) -> Self {
-        self.query.arguments = arguments;
-        self
-    }
-}
-
 impl<DB, O> QueryScalar<'_, DB, O, PgArguments> {
     pub(crate) fn with_arguments(mut self, arguments: PgArguments) -> Self {
         self.query.arguments = arguments;

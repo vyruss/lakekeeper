@@ -53,15 +53,6 @@ impl Error {
             _ => None,
         }
     }
-
-    /// The database error, if this is one.
-    #[must_use]
-    pub fn into_database_error(self) -> Option<Box<dyn DatabaseError + 'static>> {
-        match self {
-            Error::Database(e) => Some(e),
-            _ => None,
-        }
-    }
 }
 
 impl From<DbError> for Error {

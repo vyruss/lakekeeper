@@ -60,12 +60,6 @@ impl PgPool {
 
     /// The handle holds no connections, so closing it releases nothing.
     pub async fn close(&self) {}
-
-    /// Always `false`: a handle on the engine cannot be closed.
-    #[must_use]
-    pub fn is_closed(&self) -> bool {
-        false
-    }
 }
 
 /// A connection. A statement run on it belongs to its transaction, if it has one.

@@ -25,7 +25,6 @@ pub mod oid {
     pub const VARCHAR: u32 = 1043;
     pub const TIMESTAMPTZ: u32 = 1184;
     pub const INTERVAL: u32 = 1186;
-    pub const VOID: u32 = 2278;
     pub const UUID: u32 = 2950;
     pub const JSONB: u32 = 3802;
     pub const BOOL_ARRAY: u32 = 1000;
