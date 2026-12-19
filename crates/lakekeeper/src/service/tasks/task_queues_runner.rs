@@ -2,6 +2,8 @@ use std::{collections::HashMap, sync::Arc};
 
 use futures::future::BoxFuture;
 
+#[cfg(feature = "router")]
+use crate::service::tasks::task_drain::{DrainSettings, wait_for_stop_and_drain};
 use crate::{
     CancellationToken,
     service::tasks::{
@@ -60,6 +62,24 @@ impl TaskQueuesRunner {
     #[must_use]
     pub(crate) fn with_control(self, control: ArcTaskRunnerControl) -> Self {
         Self { control, ..self }
+    }
+
+    /// Waits until the workers ran no task for `after`, then stops them from picking and waits
+    /// until no picked task runs. Returns at once when the runner is cancelled. Cancel the
+    /// runner after it returns to stop its workers.
+    #[cfg(feature = "router")]
+    pub fn drain_when_idle(&self, after: std::time::Duration) -> impl Future<Output = ()> + use<> {
+        let (control, cancellation_token) =
+            (Arc::clone(&self.control), self.cancellation_token.clone());
+        async move {
+            let settings = DrainSettings {
+                drain_timeout: std::time::Duration::ZERO,
+                idle_exit_after: Some(after),
+                max_lifetime: None,
+            };
+            let (_no_sender, mut no_signals) = tokio::sync::mpsc::unbounded_channel();
+            wait_for_stop_and_drain(&control, settings, &mut no_signals, &cancellation_token).await;
+        }
     }
 
     fn spawn_worker(
@@ -195,7 +215,10 @@ mod tests {
     use axum_prometheus::metrics;
 
     use super::*;
-    use crate::service::tasks::drain_token;
+    use crate::service::tasks::{
+        drain_token,
+        task_drain::{admit_pick, end_task},
+    };
 
     static QUEUE_NAME: LazyLock<TaskQueueName> = LazyLock::new(|| TaskQueueName::new("test"));
     static QUEUE_WITHOUT_WORKERS: LazyLock<TaskQueueName> =
@@ -222,6 +245,42 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(5), runner.run_queue_workers(false))
             .await
             .expect("the worker sees the drain");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_runner_drains_once_its_workers_ran_no_task_for_the_idle_time() {
+        let worker_fn: TaskQueueWorkerFn = Arc::new(|_| {
+            Box::pin(async {
+                admit_pick().expect("the gate is open").task_picked();
+                tokio::time::sleep(Duration::from_secs(90)).await;
+                end_task();
+                drain_token().cancelled().await;
+            })
+        });
+        let runner = TaskQueuesRunner {
+            registered_queues: Arc::new(HashMap::from([(
+                &*QUEUE_NAME,
+                QueueWorkerConfig {
+                    worker_fn,
+                    num_workers: 1,
+                },
+            )])),
+            cancellation_token: CancellationToken::new(),
+            control: ArcTaskRunnerControl::default(),
+        };
+        let start = tokio::time::Instant::now();
+        let drained = runner.drain_when_idle(Duration::from_secs(60));
+        tokio::time::timeout(
+            Duration::from_secs(600),
+            futures::future::join(runner.run_queue_workers(false), drained),
+        )
+        .await
+        .expect("the runner drains and its worker ends");
+        assert_eq!(
+            start.elapsed(),
+            Duration::from_secs(150),
+            "the task ran 90s, then 60s idle"
+        );
     }
 
     #[tokio::test]
